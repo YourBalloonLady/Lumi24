@@ -3,3 +3,6 @@
 
 /checkout.html
   Cache-Control: no-store, no-cache, must-revalidate
+
+/christmas.js
+  Cache-Control: public, max-age=300
