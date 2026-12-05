@@ -62,7 +62,7 @@ async function applyEvent(instruction: {
   return response.json();
 }
 
-async function serviceRpc(name: string, args: Record<string, unknown>) {
+async function serviceRpc(name: string, args: Record<string, unknown>, missingOk = false) {
   const supabaseUrl = Deno.env.get('SUPABASE_URL');
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
   if (!supabaseUrl || !serviceRoleKey) {
@@ -77,7 +77,13 @@ async function serviceRpc(name: string, args: Record<string, unknown>) {
     },
     body: JSON.stringify(args),
   });
-  if (!response.ok) throw new Error('Could not record the cancelled payment alert.');
+  if (!response.ok) {
+    const text = await response.text();
+    if (missingOk && (response.status === 404 || text.includes('PGRST202'))) {
+      return null;
+    }
+    throw new Error('Could not record the cancelled payment alert.');
+  }
   const text = await response.text();
   return text ? JSON.parse(text) : null;
 }
@@ -142,23 +148,25 @@ Deno.serve(async (request) => {
         });
       },
       onChristmasEvent: async (christmas) => {
-        if (christmas.action === 'release') {
-          await serviceRpc('release_christmas_hold', {
-            p_order_reference: christmas.reference || '',
-            p_stripe_reference: christmas.paymentIntent || '',
-            p_reason: christmas.reason || christmas.eventType || '',
-          });
-          return;
-        }
-        if (christmas.action === 'revoke') {
-          await serviceRpc('revoke_christmas_reward', {
+        const name = christmas.action === 'revoke'
+          ? 'revoke_christmas_reward'
+          : 'release_christmas_hold';
+        const args = christmas.action === 'revoke'
+          ? {
             p_order_reference: christmas.reference || '',
             p_stripe_reference: christmas.paymentIntent || '',
             p_reason: christmas.reason || '',
             p_refunded_pence: christmas.refundedPence,
             p_original_pence: christmas.amountPence,
-          });
-        }
+          }
+          : {
+            p_order_reference: christmas.reference || '',
+            p_stripe_reference: christmas.paymentIntent || '',
+            p_reason: christmas.reason || christmas.eventType || '',
+          };
+        // A missing database function means the offer is not installed yet.
+        // The payment itself has already been recorded, so this must not fail.
+        await serviceRpc(name, args, true);
       },
       onCancelledPayment: async (_instruction, result) => {
         const orderId = String(result?.order_id || '').trim();

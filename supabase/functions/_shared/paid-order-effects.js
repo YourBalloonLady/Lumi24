@@ -35,9 +35,7 @@ export function createServiceRoleRpc({ supabaseUrl, serviceRoleKey, fetchImpl = 
       body: JSON.stringify(args ?? {}),
     });
     if (!response.ok) {
-      const failure = new Error(response.status === 404
-        ? 'christmas_not_installed'
-        : 'Could not update the paid order.');
+      const failure = new Error('Could not update the paid order.');
       failure.status = response.status;
       throw failure;
     }
@@ -168,9 +166,9 @@ export async function deliverPaidOrderEffects({
     effects.christmas = christmasCode ? 'issued' : 'none';
   } catch (error) {
     const message = String(error?.message || '');
-    if (!/Unexpected rpc|christmas_not_installed|PGRST202/.test(message)) {
-      throw error;
-    }
+    const missing = error?.status === 404
+      || /Unexpected rpc|christmas_not_installed|PGRST202/.test(message);
+    if (!missing) throw error;
     effects.christmas = 'not_installed';
   }
 

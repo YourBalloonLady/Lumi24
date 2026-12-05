@@ -445,6 +445,19 @@ test('Stripe events confirm only a captured payment and revoke on refund or disp
     verifyStripeSignature(refund.payload, refund.header, 'whsec_wrong'),
     /Invalid Stripe signature/,
   );
+
+  const inactive = await handlePaymentLinkWebhook({
+    payload: refund.payload,
+    signature: refund.header,
+    secret: SECRET,
+    applyEvent: async () => { throw new Error('must not mark paid'); },
+    onChristmasEvent: async () => {
+      const error = new Error('christmas_not_installed');
+      throw error;
+    },
+  });
+  assert.equal(inactive.status, 200);
+  assert.equal(inactive.body.christmas, 'inactive');
 });
 
 test('the offer page does not mint codes and the lookup is rate limited', async () => {

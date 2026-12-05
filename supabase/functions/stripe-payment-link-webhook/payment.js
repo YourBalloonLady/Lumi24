@@ -123,7 +123,11 @@ export async function handlePaymentLinkWebhook({
       }
       try {
         await onChristmasEvent(christmas);
-      } catch {
+      } catch (error) {
+        const message = String(error?.message || '');
+        if (/not_installed|PGRST202/.test(message)) {
+          return { status: 200, body: { received: true, christmas: 'inactive' } };
+        }
         console.error('Christmas referral update failed.');
         return { status: 500, body: { error: 'Could not update the Christmas referral.' } };
       }

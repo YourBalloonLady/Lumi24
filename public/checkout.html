@@ -1766,16 +1766,6 @@ function getValidReferralCode() {
   return code;
 }
 
-function isReferralConstraintError(error) {
-  const message = String(error?.message || '').toLowerCase();
-  const details = String(error?.details || '').toLowerCase();
-
-  return (
-    error?.code === '23503' &&
-    `${message} ${details}`.includes('referral_code')
-  );
-}
-
 async function saveOrderToSupabase(details) {
   const referralCode = getValidReferralCode();
   const orderParams = {
@@ -1804,11 +1794,14 @@ async function saveOrderToSupabase(details) {
 
   let { data, error } = await supabaseClient.rpc('place_order', orderParams);
 
-  // A code can be removed after validation. Retry the failed transaction
-  // without referral tracking so a stale code never blocks checkout.
-  if (referralCode && isReferralConstraintError(error)) {
-    console.warn('Referral code became invalid; retrying checkout without it.', error);
+  // A Christmas code must never stop an order. If the database does not
+  // know the offer yet, or the code is rejected, place the same order again
+  // at the normal price. The first attempt did not save an order.
+  if (referralCode && error) {
+    console.warn('Christmas code was not applied; placing the order without it.', error);
     localStorage.removeItem('referral_code');
+    const field = document.getElementById('christmasCode');
+    if (field) field.value = '';
     ({ data, error } = await supabaseClient.rpc('place_order', {
       ...orderParams,
       p_referral_code: null
