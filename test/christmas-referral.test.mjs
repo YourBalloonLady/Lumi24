@@ -449,8 +449,11 @@ test('Stripe events confirm only a captured payment and revoke on refund or disp
 
 test('the offer page does not mint codes and the lookup is rate limited', async () => {
   const page = readFileSync(new URL('../public/christmas.html', import.meta.url), 'utf8');
+  const redirects = readFileSync(new URL('../public/_redirects', import.meta.url), 'utf8');
   assert.match(page, /Give a friend £15 for Christmas, get £15 back/);
   assert.match(page, /works once/i);
+  assert.doesNotMatch(redirects, /\/christmas\s+\/christmas\.html/);
+  assert.match(redirects, /\/refer\s+\/christmas\s+301/);
   assert.match(page, /6 January 2027/);
   assert.doesNotMatch(page, /getRandomValues|christmas_random_suffix|generateChristmasCode/);
   const script = readFileSync(new URL('../public/christmas-offer.js', import.meta.url), 'utf8');
