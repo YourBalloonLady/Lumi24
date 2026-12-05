@@ -6,6 +6,11 @@ project_id = "qketnqhfjfxbqiuqevnh"
 [functions.stripe-payment-link-webhook]
 verify_jwt = false
 
+# The Christmas page calls this with an email and an order reference.
+# It checks those itself. The service role key is the one Supabase injects.
+[functions.christmas-code-lookup]
+verify_jwt = false
+
 # Admin calls this with the signed-in owner token. The function rejects every
 # other caller. Stripe does not call it directly.
 [functions.order-paid-effects]
