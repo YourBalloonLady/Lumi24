@@ -137,7 +137,28 @@ Deno.serve(async (request) => {
             url: Deno.env.get('LOSEWELL_GIFT_URL') || LOSEWELL_GIFT_URL,
             order,
           }),
+          paymentIntent: instruction.paymentIntent || '',
+          cardFingerprint: instruction.cardFingerprint || '',
         });
+      },
+      onChristmasEvent: async (christmas) => {
+        if (christmas.action === 'release') {
+          await serviceRpc('release_christmas_hold', {
+            p_order_reference: christmas.reference || '',
+            p_stripe_reference: christmas.paymentIntent || '',
+            p_reason: christmas.reason || christmas.eventType || '',
+          });
+          return;
+        }
+        if (christmas.action === 'revoke') {
+          await serviceRpc('revoke_christmas_reward', {
+            p_order_reference: christmas.reference || '',
+            p_stripe_reference: christmas.paymentIntent || '',
+            p_reason: christmas.reason || '',
+            p_refunded_pence: christmas.refundedPence,
+            p_original_pence: christmas.amountPence,
+          });
+        }
       },
       onCancelledPayment: async (_instruction, result) => {
         const orderId = String(result?.order_id || '').trim();

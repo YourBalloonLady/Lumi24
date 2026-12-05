@@ -445,6 +445,12 @@
                 <input type="text" class="form-control" id="postcode" placeholder="Postcode" autocomplete="postal-code" required>
               </div>
 
+              <div class="col-12">
+                <label class="form-label small fw-semibold" for="christmasCode">Christmas code <span class="text-muted fw-normal">(optional)</span></label>
+                <input type="text" class="form-control" id="christmasCode" name="christmasCode" maxlength="13" autocomplete="off" placeholder="XMAS-________" spellcheck="false">
+                <div class="form-text">Give a friend £15 for Christmas, get £15 back. One use. Leave this blank to spend a £15 thank-you you have already earned. We check it when the order is placed, and the saving is confirmed only when the payment clears.</div>
+              </div>
+
             </div>
 
             <hr class="my-4">
@@ -560,6 +566,7 @@
         <div class="alert alert-success">
           Thank you <strong id="customerName"></strong>! Your order has been recorded. Complete payment below.
         </div>
+        <div id="christmas-payment-note" class="small mb-3" hidden></div>
 
         <div id="paymentModalIntro" class="payment-choice-notice mb-3">
           <strong class="d-block">One step left: make payment</strong>
@@ -1053,6 +1060,7 @@ async function saveCheckoutCartToSupabase() {
 let cart = [];
 let total = 0;
 let discountApplied = 0;
+let christmasCheckout = null;
 let lastBundleFinal = 0;
 
 let deliveryMethod = 'tracked24';
@@ -1119,13 +1127,21 @@ function getVariantDisplay(item) {
     : '';
 }
 
-(function captureReferralOnCheckout(){
-  const p = new URLSearchParams(location.search);
-  const ref = (p.get('ref') || '').trim().toUpperCase();
+const CHRISTMAS_CODE_PATTERN = /^XMAS-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{8}$/;
 
-  if (ref) {
-    localStorage.setItem('referral_code', ref);
-  }
+function normaliseReferralCode(value) {
+  const code = String(value || '').trim().toUpperCase();
+  return CHRISTMAS_CODE_PATTERN.test(code) ? code : null;
+}
+
+(function captureReferralOnCheckout(){
+  const ref = normaliseReferralCode(new URLSearchParams(location.search).get('ref'));
+  const stored = normaliseReferralCode(localStorage.getItem('referral_code'));
+  const code = ref || stored;
+  if (code) localStorage.setItem('referral_code', code);
+  else localStorage.removeItem('referral_code');
+  const field = document.getElementById('christmasCode');
+  if (field && code) field.value = code;
 })();
 
 function isSemaglutide(name){
@@ -1637,11 +1653,19 @@ function renderOrderSummary(payableOverride = null) {
         <small>${bundle.prompt}.</small>
       </div>
     ` : ''}
-    ${bundle.discount > 0 ? `
+    ${bundle.discount > 0 && !christmasCheckout?.replacedCatalogue ? `
       <div class="py-2 border-bottom text-success">
         <div class="d-flex justify-content-between">
           <strong>${bundle.label}</strong>
           <strong>−£${bundle.discount.toFixed(2)}</strong>
+        </div>
+      </div>
+    ` : ''}
+    ${christmasCheckout?.discount > 0 ? `
+      <div class="py-2 border-bottom text-success">
+        <div class="d-flex justify-content-between">
+          <strong>Christmas £${Number(christmasCheckout.discount).toFixed(0)}</strong>
+          <strong>−£${Number(christmasCheckout.discount).toFixed(2)}</strong>
         </div>
       </div>
     ` : ''}
@@ -1734,41 +1758,12 @@ Payments are checked manually. If you pay late evening, overnight, or early morn
   });
 }
 
-function normaliseReferralCode(value) {
-  const code = typeof value === 'string'
-    ? value.trim().toUpperCase()
-    : '';
-
-  return code || null;
-}
-
-async function getValidReferralCode() {
-  const code = normaliseReferralCode(localStorage.getItem('referral_code'));
-
-  if (!code) {
-    localStorage.removeItem('referral_code');
-    return null;
-  }
-
-  const { data, error } = await supabaseClient
-    .from('ReferralCodes')
-    .select('code')
-    .eq('code', code)
-    .eq('active', true)
-    .maybeSingle();
-
-  if (error) {
-    console.warn('Referral code could not be verified; continuing without it.', error);
-    return null;
-  }
-
-  const validCode = normaliseReferralCode(data?.code);
-
-  if (!validCode) {
-    localStorage.removeItem('referral_code');
-  }
-
-  return validCode;
+function getValidReferralCode() {
+  const typed = normaliseReferralCode(document.getElementById('christmasCode')?.value);
+  const code = typed || normaliseReferralCode(localStorage.getItem('referral_code'));
+  if (code) localStorage.setItem('referral_code', code);
+  else localStorage.removeItem('referral_code');
+  return code;
 }
 
 function isReferralConstraintError(error) {
@@ -1782,7 +1777,7 @@ function isReferralConstraintError(error) {
 }
 
 async function saveOrderToSupabase(details) {
-  const referralCode = await getValidReferralCode();
+  const referralCode = getValidReferralCode();
   const orderParams = {
     p_customer: {
       name: details.name,
@@ -1958,6 +1953,11 @@ document.getElementById('addressForm').onsubmit = async function(e) {
     details.ref = orderResult.reference;
     details.orderId = orderResult.order_id;
     total = Number(orderResult.total_amount || 0);
+    christmasCheckout = {
+      discount: Number(orderResult.christmas_discount || 0),
+      replacedCatalogue: Number(orderResult.christmas_catalogue_removed || 0) > 0,
+      message: String(orderResult.christmas_message || '')
+    };
     cart = orderResult.items.map(item => ({
       ...item,
       qty: Number(item.qty || 1),
@@ -1990,6 +1990,11 @@ await markTrackedCartCompleted(details.ref);
 
     const formattedTotal = `£${Number(total || 0).toFixed(2)}`;
 
+    const christmasNote = document.getElementById('christmas-payment-note');
+    if (christmasNote) {
+      christmasNote.hidden = !christmasCheckout.message;
+      christmasNote.textContent = christmasCheckout.message || '';
+    }
     document.getElementById('customerName').textContent = name;
     document.getElementById('payment-total').textContent = formattedTotal;
     document.getElementById('payment-total-copy').textContent = formattedTotal;

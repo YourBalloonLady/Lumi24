@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Give a friend £15 for Christmas | Lumi24</title>
+<meta name="description" content="Give a friend £15 for Christmas and get £15 back. One code, one use each, on the Lumi24 shop.">
+<link rel="canonical" href="https://www.lumi24.org/christmas">
+<link rel="icon" type="image/png" href="/lumina-favicon.png?v=1">
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<style>
+  :root { --pine:#166534; --ink:#1c3d32; --gold:#b0893e; --cream:#f6f1e6; }
+  body { margin:0; color:var(--ink); background:#f7f3ea; font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif; }
+  .offer-wrap { max-width:880px; margin:0 auto; padding:28px 16px 64px; }
+  .offer-card { background:#fffdf8; border:1px solid rgba(176,137,62,.45); border-radius:28px; box-shadow:0 18px 40px rgba(28,61,50,.08); overflow:hidden; }
+  .offer-hero { padding:36px 28px 28px; background:
+    radial-gradient(circle at 100% 0%, rgba(191,219,254,.45), transparent 36%),
+    linear-gradient(135deg,#f6f1e6 0%,#fffdf8 48%,#eef6f1 100%); }
+  .eyebrow { letter-spacing:.14em; text-transform:uppercase; font-size:.75rem; font-weight:700; color:var(--gold); }
+  h1 { font-weight:800; letter-spacing:-.03em; font-size:clamp(2rem,4vw,3.1rem); margin:.35rem 0 .75rem; }
+  .amount { display:flex; gap:12px; flex-wrap:wrap; margin:18px 0; }
+  .amount div { flex:1 1 220px; background:#fff; border-radius:18px; padding:14px 16px; border:1px solid rgba(22,101,52,.15); }
+  .amount strong { display:block; font-size:1.6rem; color:var(--pine); }
+  .rules { padding:8px 28px 4px; }
+  .rules li { margin:.45rem 0; }
+  .panel { margin:8px 28px 28px; background:#fff; border-radius:20px; padding:18px; border:1px solid rgba(28,61,50,.08); }
+  label { font-weight:650; font-size:.92rem; }
+  .code-box { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; letter-spacing:.08em; font-size:1.35rem; font-weight:800; }
+  .hp { position:absolute; left:-9999px; height:0; width:0; overflow:hidden; }
+  a.btn-pine, button.btn-pine { background:var(--pine); color:#fff; border:0; border-radius:999px; padding:.7rem 1.1rem; font-weight:700; }
+  button.btn-gold { background:transparent; color:var(--pine); border:1px solid var(--gold); border-radius:999px; padding:.65rem 1rem; font-weight:700; }
+  .friend { background:#eef6f1; }
+</style>
+</head>
+<body>
+<main class="offer-wrap">
+  <article class="offer-card">
+    <header class="offer-hero">
+      <p class="eyebrow">Lumi24 Christmas</p>
+      <h1>Give a friend £15 for Christmas, get £15 back</h1>
+      <p class="mb-0">A small thank-you for sharing the shop. It is open until the end of <strong>6 January 2027</strong>, the same night the Christmas decorations come down.</p>
+      <div class="amount">
+        <div><strong>£15 off</strong><span>for your friend, on the order where they use your code</span></div>
+        <div><strong>£15 off</strong><span>for you, on your next order, once their payment has cleared</span></div>
+      </div>
+    </header>
+    <ul class="rules">
+      <li>Each code works once. One friend, one order.</li>
+      <li>You each get the £15 <strong>once</strong>. It does not stack with another code or with the multi-buy saving.</li>
+      <li>The £15 is confirmed only when Stripe shows the payment has been taken. An unpaid or abandoned checkout leaves the code free.</li>
+      <li>A thank-you you have earned can be used until the end of <strong>20 January 2027</strong>.</li>
+    </ul>
+
+    <section class="panel friend" id="friend-panel" hidden>
+      <h2 class="h5">You have a friend’s code</h2>
+      <p class="mb-2">Take it to checkout. We check it on the server when you pay. Opening this page does not use it up.</p>
+      <p class="code-box mb-3" id="friend-code"></p>
+      <a class="btn btn-pine" id="friend-shop" href="/products.html">Shop with this code</a>
+    </section>
+
+    <section class="panel" id="owner-panel">
+      <h2 class="h5">Get your own code</h2>
+      <p>Your code is created after one of your orders is paid, and it is also in that confirmation email. This page only shows a code that already exists. It does not make a new one.</p>
+      <div id="signed-in-code" hidden></div>
+      <form id="proof-form">
+        <div class="row g-3">
+          <div class="col-md-6">
+            <label for="proof-email">Email on the paid order</label>
+            <input class="form-control" id="proof-email" name="email" type="email" autocomplete="email" required>
+          </div>
+          <div class="col-md-6">
+            <label for="proof-reference">Order reference</label>
+            <input class="form-control" id="proof-reference" name="reference" type="text" autocomplete="off" placeholder="LW…" required>
+          </div>
+        </div>
+        <div class="hp" aria-hidden="true">
+          <label for="company">Company</label>
+          <input id="company" name="company" tabindex="-1" autocomplete="off">
+        </div>
+        <div class="d-flex flex-wrap gap-2 mt-3">
+          <button class="btn-pine" type="submit">Show my code</button>
+          <a class="btn btn-gold" href="/account.html">Sign in instead</a>
+        </div>
+        <p class="small mt-3 mb-0" id="proof-status" role="status"></p>
+      </form>
+      <div id="my-code" hidden>
+        <p class="mb-1">Your Christmas code</p>
+        <p class="code-box" id="my-code-value"></p>
+        <p class="small" id="my-share"></p>
+        <button class="btn-gold" type="button" id="copy-code">Copy code and link</button>
+      </div>
+    </section>
+  </article>
+</main>
+<script src="/christmas-offer.js"></script>
+<script src="/christmas.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="/lumina-auth.js"></script>
+<script>
+(function () {
+  var offer = window.LuminaChristmasOffer;
+  var friendCode = offer.refFromSearch(window.location.search);
+  if (friendCode) {
+    try { localStorage.setItem('referral_code', friendCode); } catch (error) {}
+    var panel = document.getElementById('friend-panel');
+    panel.hidden = false;
+    document.getElementById('friend-code').textContent = friendCode;
+    document.getElementById('friend-shop').href = '/products.html?ref=' + encodeURIComponent(friendCode);
+  }
+
+  function showMine(code, share) {
+    document.getElementById('proof-form').hidden = true;
+    var box = document.getElementById('my-code');
+    box.hidden = false;
+    document.getElementById('my-code-value').textContent = code;
+    var link = offer.shareUrl(code);
+    document.getElementById('my-share').textContent = share || link;
+    document.getElementById('copy-code').onclick = function () {
+      var text = code + '\n' + (share || link);
+      if (navigator.clipboard) navigator.clipboard.writeText(text);
+    };
+  }
+
+  var status = document.getElementById('proof-status');
+  document.getElementById('proof-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    status.textContent = 'Checking…';
+    try {
+      var response = await fetch('/api/christmas-code', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          email: document.getElementById('proof-email').value,
+          reference: document.getElementById('proof-reference').value,
+          company: document.getElementById('company').value
+        })
+      });
+      var body = await response.json();
+      if (body && body.found && body.code) {
+        status.textContent = '';
+        showMine(body.code, body.share_url);
+        return;
+      }
+      status.textContent = body && body.limited
+        ? 'Please wait a little while and try again.'
+        : 'Those details do not match a paid order with a Christmas code yet.';
+    } catch (error) {
+      status.textContent = 'We could not look that up just now. Please try again shortly.';
+    }
+  });
+
+  var supabaseUrl = 'https://qketnqhfjfxbqiuqevnh.supabase.co';
+  var supabaseKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFrZXRucWhmamZ4YnFpdXFldm5oIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjQ2NjkzMzAsImV4cCI6MjA4MDI0NTMzMH0.JIrgLIwWIA5Gwu9K4BsgS0Y_jyax2G6irqkaf35aPys';
+  if (!window.LuminaAuth || !window.supabase) return;
+  var client = LuminaAuth.createClient(supabaseUrl, supabaseKey);
+  client.auth.getUser().then(async function (result) {
+    var user = result && result.data && result.data.user;
+    if (!user) return;
+    var looked = await client.rpc('christmas_my_codes');
+    var codes = looked && looked.data && looked.data.codes;
+    if (!codes || !codes.length) return;
+    document.getElementById('signed-in-code').hidden = false;
+    showMine(codes[0].code, codes[0].share_url);
+  }).catch(function () {});
+})();
+</script>
+</body>
+</html>

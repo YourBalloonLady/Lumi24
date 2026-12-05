@@ -1,4 +1,5 @@
 import { ensureLoseWellCode, losewellEmailFields } from './losewell-gift.js';
+import { christmasEmailFields } from './christmas-referral.js';
 
 export function paidEmailTemplateParams({
   email,
@@ -6,6 +7,7 @@ export function paidEmailTemplateParams({
   reference,
   totalAmount,
   losewellCode = undefined,
+  christmasCode = undefined,
 }) {
   const toEmail = String(email || '').trim();
   if (!toEmail) return null;
@@ -17,6 +19,7 @@ export function paidEmailTemplateParams({
     order_ref: ref,
     order_total: `£${Number(totalAmount || 0).toFixed(2)}`,
     ...(losewellCode === undefined ? {} : losewellEmailFields(losewellCode)),
+    ...christmasEmailFields(christmasCode),
   };
 }
 
@@ -31,7 +34,13 @@ export function createServiceRoleRpc({ supabaseUrl, serviceRoleKey, fetchImpl = 
       },
       body: JSON.stringify(args ?? {}),
     });
-    if (!response.ok) throw new Error('Could not update the paid order.');
+    if (!response.ok) {
+      const failure = new Error(response.status === 404
+        ? 'christmas_not_installed'
+        : 'Could not update the paid order.');
+      failure.status = response.status;
+      throw failure;
+    }
     const text = await response.text();
     return text ? JSON.parse(text) : null;
   };
@@ -122,6 +131,8 @@ export async function deliverPaidOrderEffects({
   sendEmail,
   sendTelegram,
   issueLoseWell = null,
+  paymentIntent = '',
+  cardFingerprint = '',
 }) {
   const book = await rpc('prepare_paid_order_effects', {
     p_order_id: orderId,
@@ -145,6 +156,23 @@ export async function deliverPaidOrderEffects({
   };
   const errors = [];
   let losewellCode;
+  let christmasCode = '';
+
+  try {
+    const issued = await rpc('finalise_christmas_referral', {
+      p_order_id: book.order_id,
+      p_stripe_reference: paymentIntent || '',
+      p_card_fingerprint: cardFingerprint || '',
+    });
+    christmasCode = String(issued?.code || '');
+    effects.christmas = christmasCode ? 'issued' : 'none';
+  } catch (error) {
+    const message = String(error?.message || '');
+    if (!/Unexpected rpc|christmas_not_installed|PGRST202/.test(message)) {
+      throw error;
+    }
+    effects.christmas = 'not_installed';
+  }
 
   if (issueLoseWell) {
     try {
@@ -177,6 +205,7 @@ export async function deliverPaidOrderEffects({
           reference: book.reference || book.order_id,
           totalAmount: book.total_amount,
           losewellCode,
+          christmasCode,
         });
         if (!params) return 'skipped';
         await sendEmail(params);
