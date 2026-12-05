@@ -468,6 +468,8 @@ test('the offer page does not mint codes and the lookup is rate limited', async 
   assert.doesNotMatch(redirects, /\/christmas\s+\/christmas\.html/);
   assert.match(redirects, /\/refer\s+\/christmas\s+301/);
   assert.match(page, /6 January 2027/);
+  assert.match(page, /functions\/v1\/christmas-code-lookup/);
+  assert.doesNotMatch(page, /\/api\/christmas-code/);
   assert.doesNotMatch(page, /getRandomValues|christmas_random_suffix|generateChristmasCode/);
   const script = readFileSync(new URL('../public/christmas-offer.js', import.meta.url), 'utf8');
   assert.doesNotMatch(script, /getRandomValues|insert into/i);
