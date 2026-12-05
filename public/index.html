@@ -1613,8 +1613,10 @@ function goToCheckout() {
   }
 
   const cartData = encodeURIComponent(JSON.stringify(cart));
+  const ref = encodeURIComponent(localStorage.getItem('referral_code') || '');
+  const refPart = ref ? `&ref=${ref}` : '';
   window.luminaTrack?.('checkout_begin_click', { item_count: cart.reduce((sum,item)=>sum+Number(item.qty||0),0) });
-  window.location.href = `checkout.html?cart=${cartData}`;
+  window.location.href = `checkout.html?cart=${cartData}${refPart}`;
 }
 
 (function () {

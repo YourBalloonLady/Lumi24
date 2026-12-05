@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Christmas referrals | Lumina admin</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<style>
+  body { font-family: system-ui, sans-serif; background:#f3f4f6; }
+  table { font-size:.86rem; }
+  .needs-review { background:#fff7ed; }
+</style>
+</head>
+<body>
+<main class="container py-4">
+  <div class="d-flex justify-content-between align-items-center mb-3">
+    <h1 class="h4 mb-0">Christmas referrals</h1>
+    <a href="/admin.html">Back to orders</a>
+  </div>
+  <p class="text-muted">Codes already issued, whether the friend’s £15 is still a hold or has been confirmed, and any thank-you that was used and then refunded. A row marked “needs a look” was already spent. It is not taken back automatically.</p>
+  <p id="status" class="small">Checking the admin sign-in…</p>
+  <div class="table-responsive bg-white rounded-3 shadow-sm">
+    <table class="table mb-0">
+      <thead>
+        <tr>
+          <th>Code</th><th>Owner</th><th>Friend’s order</th><th>Saving</th><th>Thank-you</th><th>Flag</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+</main>
+<script src="https://unpkg.com/@supabase/supabase-js@2"></script>
+<script src="/lumina-auth.js"></script>
+<script>
+const ADMIN_EMAIL = 'luminaweight@gmail.com';
+const client = LuminaAuth.createClient(
+  'https://qketnqhfjfxbqiuqevnh.supabase.co',
+  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFrZXRucWhmamZ4YnFpdXFldm5oIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjQ2NjkzMzAsImV4cCI6MjA4MDI0NTMzMH0.JIrgLIwWIA5Gwu9K4BsgS0Y_jyax2G6irqkaf35aPys'
+);
+const status = document.getElementById('status');
+const rows = document.getElementById('rows');
+
+function cell(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+(async function load() {
+  const { data } = await client.auth.getUser();
+  const email = String(data?.user?.email || '').toLowerCase();
+  if (email !== ADMIN_EMAIL) {
+    status.textContent = 'Sign in as the shop admin to see this report.';
+    return;
+  }
+  const { data: report, error } = await client.rpc('christmas_admin_report');
+  if (error || report?.error) {
+    status.textContent = 'The Christmas referral script has not been run in the database yet.';
+    return;
+  }
+  const list = Array.isArray(report?.rows) ? report.rows : [];
+  status.textContent = `${list.length} code${list.length === 1 ? '' : 's'}.`;
+  rows.innerHTML = list.map((row) => `
+    <tr class="${row.needs_review ? 'needs-review' : ''}">
+      <td>${cell(row.code)}</td>
+      <td>${cell(row.owner_email)}</td>
+      <td>${cell(row.order_reference || '—')} ${cell(row.redemption_status || '')}</td>
+      <td>${row.discount ? '£' + Number(row.discount).toFixed(2) : '—'}</td>
+      <td>${cell(row.reward_status || '—')}</td>
+      <td>${row.needs_review ? 'Needs a look' : cell(row.flag || row.reward_reason || '')}</td>
+    </tr>
+  `).join('') || '<tr><td colspan="6">No Christmas codes yet.</td></tr>';
+})();
+</script>
+</body>
+</html>

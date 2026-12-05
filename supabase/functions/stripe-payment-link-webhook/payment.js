@@ -1,7 +1,11 @@
+import { classifyStripeEvent } from '../_shared/christmas-referral.js';
+
 const HANDLED_EVENTS = new Set([
   'checkout.session.completed',
   'checkout.session.async_payment_succeeded',
 ]);
+
+export { classifyStripeEvent };
 
 function timingSafeEqual(left, right) {
   const a = String(left);
@@ -73,6 +77,10 @@ export function interpretPaymentLinkEvent(event) {
     currency: typeof session.currency === 'string' ? session.currency : '',
     paymentStatus: typeof session.payment_status === 'string' ? session.payment_status : '',
     checkoutSessionId: typeof session.id === 'string' ? session.id : '',
+    paymentIntent: typeof session.payment_intent === 'string' ? session.payment_intent : '',
+    cardFingerprint: typeof session?.payment_method_details?.card?.fingerprint === 'string'
+      ? session.payment_method_details.card.fingerprint
+      : '',
   };
 }
 
@@ -102,11 +110,29 @@ export async function handlePaymentLinkWebhook({
   applyEvent,
   onPaidOrder,
   onCancelledPayment,
+  onChristmasEvent,
 }) {
   await verifyStripeSignature(payload, signature, secret, nowSeconds);
   const event = JSON.parse(payload);
   const instruction = interpretPaymentLinkEvent(event);
+  const christmas = classifyStripeEvent(event);
   if (instruction.disposition !== 'apply') {
+    if (christmas.action === 'release' || christmas.action === 'revoke') {
+      if (typeof onChristmasEvent !== 'function') {
+        return { status: 500, body: { error: 'Could not update the Christmas referral.' } };
+      }
+      try {
+        await onChristmasEvent(christmas);
+      } catch (error) {
+        const message = String(error?.message || '');
+        if (/not_installed|PGRST202/.test(message)) {
+          return { status: 200, body: { received: true, christmas: 'inactive' } };
+        }
+        console.error('Christmas referral update failed.');
+        return { status: 500, body: { error: 'Could not update the Christmas referral.' } };
+      }
+      return { status: 200, body: { received: true, christmas: christmas.action } };
+    }
     return { status: 200, body: { received: true, ignored: true } };
   }
   if (!instruction.eventId) {

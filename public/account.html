@@ -220,6 +220,13 @@
     </div>
 
     <!-- ORDERS -->
+    <div class="order-card mb-4" id="christmas-account">
+      <h2 class="h5 mb-2">Give a friend £15 for Christmas, get £15 back</h2>
+      <p class="mb-2" id="christmas-account-copy">Your Christmas code appears here after a paid order, and in the confirmation email. Each code works once.</p>
+      <p class="mb-2" id="christmas-account-code" hidden></p>
+      <a href="/christmas">Read the Christmas offer</a>
+    </div>
+
     <div class="d-flex justify-content-between align-items-center mb-3">
       <h2 class="h5 mb-0">Order History</h2>
       <small id="account-status" class="text-muted"></small>
@@ -359,6 +366,22 @@
     }
   }
 
+  async function loadChristmasCode() {
+    const copy = document.getElementById('christmas-account-copy');
+    const codeEl = document.getElementById('christmas-account-code');
+    try {
+      const { data, error } = await supabaseClient.rpc('christmas_my_codes');
+      const codes = !error && data && Array.isArray(data.codes) ? data.codes : [];
+      if (!codes.length || !codeEl || !copy) return;
+      const first = codes[0];
+      codeEl.hidden = false;
+      codeEl.textContent = `${first.code} — share ${first.share_url}`;
+      copy.textContent = 'Share this once. Your friend gets £15 off the order where they use it, and you get £15 off your next order after their payment clears.';
+    } catch (error) {
+      /* The offer is hidden until the database script has been run. */
+    }
+  }
+
   async function loadAccount() {
     let { data: { user }, error } = await supabaseClient.auth.getUser();
 
@@ -377,6 +400,7 @@
     await updateNavState(user);
 
     greetingEl.textContent = `Signed in as ${user.email}`;
+    loadChristmasCode();
     statusEl.textContent = "Loading orders…";
 
     /*
