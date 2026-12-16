@@ -446,9 +446,9 @@
               </div>
 
               <div class="col-12">
-                <label class="form-label small fw-semibold" for="christmasCode">Christmas code <span class="text-muted fw-normal">(optional)</span></label>
-                <input type="text" class="form-control" id="christmasCode" name="christmasCode" maxlength="13" autocomplete="off" placeholder="XMAS-________" spellcheck="false">
-                <div class="form-text">Give a friend £15 for Christmas, get £15 back. One use. Leave this blank to spend a £15 thank-you you have already earned. We check it when the order is placed, and the saving is confirmed only when the payment clears.</div>
+                <label class="form-label small fw-semibold" for="christmasCode">Christmas or gift voucher code <span class="text-muted fw-normal">(optional)</span></label>
+                <input type="text" class="form-control" id="christmasCode" name="christmasCode" maxlength="13" autocomplete="off" placeholder="XMAS-________ or GIFT-______" spellcheck="false">
+                <div class="form-text">Give a friend £15 for Christmas, get £15 back. One use. Leave this blank to spend a £15 thank-you you have already earned. We check it when the order is placed, and the saving is confirmed only when the payment clears. A GIFT- voucher from your parcel takes 10% off.</div>
               </div>
 
             </div>
@@ -1061,6 +1061,7 @@ let cart = [];
 let total = 0;
 let discountApplied = 0;
 let christmasCheckout = null;
+let giftCheckout = null;
 let lastBundleFinal = 0;
 
 let deliveryMethod = 'tracked24';
@@ -1128,10 +1129,17 @@ function getVariantDisplay(item) {
 }
 
 const CHRISTMAS_CODE_PATTERN = /^XMAS-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{8}$/;
+const GIFT_VOUCHER_PATTERN = /^GIFT-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/;
 
 function normaliseReferralCode(value) {
   const code = String(value || '').trim().toUpperCase();
   return CHRISTMAS_CODE_PATTERN.test(code) ? code : null;
+}
+
+// Gift vouchers are typed at checkout only. They are never saved or shared like a Christmas code.
+function normaliseGiftVoucherCode(value) {
+  const code = String(value || '').replace(/\s+/g, '').toUpperCase();
+  return GIFT_VOUCHER_PATTERN.test(code) ? code : null;
 }
 
 (function captureReferralOnCheckout(){
@@ -1661,6 +1669,14 @@ function renderOrderSummary(payableOverride = null) {
         </div>
       </div>
     ` : ''}
+    ${giftCheckout?.discount > 0 ? `
+      <div class="py-2 border-bottom text-success">
+        <div class="d-flex justify-content-between">
+          <strong>Gift voucher 10% off</strong>
+          <strong>−£${Number(giftCheckout.discount).toFixed(2)}</strong>
+        </div>
+      </div>
+    ` : ''}
     ${christmasCheckout?.discount > 0 ? `
       <div class="py-2 border-bottom text-success">
         <div class="d-flex justify-content-between">
@@ -1759,6 +1775,8 @@ Payments are checked manually. If you pay late evening, overnight, or early morn
 }
 
 function getValidReferralCode() {
+  const gift = normaliseGiftVoucherCode(document.getElementById('christmasCode')?.value);
+  if (gift) return gift;
   const typed = normaliseReferralCode(document.getElementById('christmasCode')?.value);
   const code = typed || normaliseReferralCode(localStorage.getItem('referral_code'));
   if (code) localStorage.setItem('referral_code', code);
@@ -1794,12 +1812,14 @@ async function saveOrderToSupabase(details) {
 
   let { data, error } = await supabaseClient.rpc('place_order', orderParams);
 
+  const typedGift = normaliseGiftVoucherCode(document.getElementById('christmasCode')?.value);
+
   // A Christmas code must never stop an order. If the database does not
   // know the offer yet, or the code is rejected, place the same order again
   // at the normal price. The first attempt did not save an order.
   if (referralCode && error) {
     console.warn('Christmas code was not applied; placing the order without it.', error);
-    localStorage.removeItem('referral_code');
+    if (!typedGift) localStorage.removeItem('referral_code');
     const field = document.getElementById('christmasCode');
     if (field) field.value = '';
     ({ data, error } = await supabaseClient.rpc('place_order', {
@@ -1946,6 +1966,10 @@ document.getElementById('addressForm').onsubmit = async function(e) {
     details.ref = orderResult.reference;
     details.orderId = orderResult.order_id;
     total = Number(orderResult.total_amount || 0);
+    giftCheckout = {
+      discount: Number(orderResult.gift_discount || 0),
+      message: String(orderResult.gift_message || '')
+    };
     christmasCheckout = {
       discount: Number(orderResult.christmas_discount || 0),
       replacedCatalogue: Number(orderResult.christmas_catalogue_removed || 0) > 0,
@@ -1985,8 +2009,9 @@ await markTrackedCartCompleted(details.ref);
 
     const christmasNote = document.getElementById('christmas-payment-note');
     if (christmasNote) {
-      christmasNote.hidden = !christmasCheckout.message;
-      christmasNote.textContent = christmasCheckout.message || '';
+      const notes = [christmasCheckout.message, giftCheckout?.message].filter(Boolean);
+      christmasNote.hidden = notes.length === 0;
+      christmasNote.textContent = notes.join(' ');
     }
     document.getElementById('customerName').textContent = name;
     document.getElementById('payment-total').textContent = formattedTotal;
