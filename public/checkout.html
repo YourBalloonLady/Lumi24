@@ -447,7 +447,11 @@
 
               <div class="col-12">
                 <label class="form-label small fw-semibold" for="christmasCode">Christmas or gift voucher code <span class="text-muted fw-normal">(optional)</span></label>
-                <input type="text" class="form-control" id="christmasCode" name="christmasCode" maxlength="13" autocomplete="off" placeholder="XMAS-________ or GIFT-______" spellcheck="false">
+                <div class="input-group">
+                  <input type="text" class="form-control" id="christmasCode" name="christmasCode" maxlength="13" autocomplete="off" placeholder="XMAS-________ or GIFT-______" spellcheck="false">
+                  <button type="button" class="btn btn-outline-success fw-semibold" id="applyVoucherBtn">Apply</button>
+                </div>
+                <div id="voucher-apply-status" class="small mt-1" role="status" aria-live="polite" hidden></div>
                 <div class="form-text">Give a friend £15 for Christmas, get £15 back. One use. Leave this blank to spend a £15 thank-you you have already earned. We check it when the order is placed, and the saving is confirmed only when the payment clears. A GIFT- voucher from your parcel takes 10% off.</div>
               </div>
 
@@ -1062,6 +1066,91 @@ let total = 0;
 let discountApplied = 0;
 let christmasCheckout = null;
 let giftCheckout = null;
+// Preview from the Apply button. Display only: it never reserves or uses a code.
+let giftPreview = null;
+
+function voucherPreviewTotal() {
+  return Math.round((calculateBundle(cart).finalTotal + getDeliveryCost()) * 100) / 100;
+}
+
+function setVoucherStatus(text, tone) {
+  const el = document.getElementById('voucher-apply-status');
+  if (!el) return;
+  el.hidden = !text;
+  el.textContent = text || '';
+  el.className = 'small mt-1 ' + (tone === 'ok' ? 'text-success fw-semibold' : tone === 'bad' ? 'text-danger' : 'text-muted');
+}
+
+function clearGiftPreview() {
+  giftPreview = null;
+}
+
+window.removeGiftVoucher = function() {
+  clearGiftPreview();
+  const field = document.getElementById('christmasCode');
+  if (field) field.value = '';
+  setVoucherStatus('', '');
+  renderOrderSummary();
+};
+
+async function applyVoucherCode() {
+  const field = document.getElementById('christmasCode');
+  const btn = document.getElementById('applyVoucherBtn');
+  const raw = String(field?.value || '').trim();
+  clearGiftPreview();
+  if (!raw) {
+    setVoucherStatus('Enter a code first.', 'bad');
+    renderOrderSummary();
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = 'Checking...'; }
+  setVoucherStatus('Checking your code...', '');
+  const later = 'Your code will be checked and applied when you place the order.';
+  try {
+    const { data, error } = await supabaseClient.rpc('check_voucher_code', {
+      p_code: raw,
+      p_total: voucherPreviewTotal()
+    });
+    if (error || !data || typeof data !== 'object') {
+      // The check is not available yet. The order itself still applies the code.
+      setVoucherStatus(later, '');
+    } else if (data.kind === 'christmas') {
+      setVoucherStatus(data.message || later, '');
+    } else if (data.valid === true && data.kind === 'gift') {
+      giftPreview = {
+        code: String(data.code || raw).toUpperCase(),
+        discount: Number(data.discount || 0),
+        totalBefore: voucherPreviewTotal()
+      };
+      setVoucherStatus(`Gift voucher ${giftPreview.code} applied: 10% off. It is only used up once your order is paid.`, 'ok');
+    } else {
+      setVoucherStatus(data.message || 'This code is not valid. Please check it and try again.', 'bad');
+    }
+  } catch (error) {
+    setVoucherStatus(later, '');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Apply'; }
+    renderOrderSummary();
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  document.getElementById('applyVoucherBtn')?.addEventListener('click', applyVoucherCode);
+  const field = document.getElementById('christmasCode');
+  field?.addEventListener('input', () => {
+    if (giftPreview || !document.getElementById('voucher-apply-status')?.hidden) {
+      clearGiftPreview();
+      setVoucherStatus('', '');
+      renderOrderSummary();
+    }
+  });
+  field?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      applyVoucherCode();
+    }
+  });
+});
 let lastBundleFinal = 0;
 
 let deliveryMethod = 'tracked24';
@@ -1637,6 +1726,13 @@ function renderOrderSummary(payableOverride = null) {
   lastBundleFinal = bundle.finalTotal;
   discountApplied = bundle.discount;
 
+  // Basket or delivery changed since Apply: drop the preview rather than show a stale amount.
+  if (giftPreview && Math.abs(giftPreview.totalBefore - (bundle.finalTotal + getDeliveryCost())) > 0.004) {
+    giftPreview = null;
+    setVoucherStatus('Your basket or delivery changed. Press Apply to check your code again.', '');
+  }
+  const showGiftPreview = !checkoutCompleted && giftPreview && giftPreview.discount > 0;
+
   const summaryEl = document.getElementById('order-summary');
   const totalEl = document.getElementById('final-total');
 
@@ -1669,6 +1765,15 @@ function renderOrderSummary(payableOverride = null) {
         </div>
       </div>
     ` : ''}
+    ${showGiftPreview ? `
+      <div class="py-2 border-bottom text-success">
+        <div class="d-flex justify-content-between">
+          <strong>Gift voucher ${escapeHtml(giftPreview.code)}: </strong>
+          <strong>−£${Number(giftPreview.discount).toFixed(2)}</strong>
+        </div>
+        <button type="button" class="btn btn-link btn-sm p-0 text-muted" onclick="removeGiftVoucher()">Remove</button>
+      </div>
+    ` : ''}
     ${giftCheckout?.discount > 0 ? `
       <div class="py-2 border-bottom text-success">
         <div class="d-flex justify-content-between">
@@ -1698,7 +1803,9 @@ function renderOrderSummary(payableOverride = null) {
 
   const shownTotal = (typeof payableOverride === 'number' && isFinite(payableOverride))
     ? payableOverride
-    : bundle.finalTotal + currentDeliveryCost;
+    : showGiftPreview
+      ? Math.round((bundle.finalTotal + currentDeliveryCost - giftPreview.discount) * 100) / 100
+      : bundle.finalTotal + currentDeliveryCost;
 
   total = shownTotal;
   totalEl.textContent = `£${shownTotal.toFixed(2)}`;
@@ -1886,7 +1993,7 @@ function assertPersistedOrder(details) {
 }
 
 const checkoutStatus = document.getElementById('checkout-status');
-let checkoutCompleted = false;
+var checkoutCompleted = false;
 
 document.getElementById('addressForm').onsubmit = async function(e) {
   e.preventDefault();
