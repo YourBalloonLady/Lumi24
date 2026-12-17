@@ -34,3 +34,13 @@ test('every customer page loads the notice and admin pages do not show it', () =
   }
   assert.match(source, /admin/);
 });
+
+test('the notice stays pinned while scrolling, compact on phones, and clears sticky headers', () => {
+  assert.match(source, /is-pinned/);
+  assert.match(source, /position:fixed/);
+  assert.match(source, /lumi-posting-slot/);
+  assert.match(source, /Last posting day Wed 23 Dec/);
+  assert.match(source, /posting resumes Tue 29 Dec/);
+  assert.match(source, /scroll-padding-top/);
+  assert.match(source, /position !== 'sticky'/);
+});
