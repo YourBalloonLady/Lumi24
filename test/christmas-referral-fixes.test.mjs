@@ -184,3 +184,120 @@ test('spaces in a code and gift vouchers still behave', async () => {
   assert.equal(gift.gift_status, 'applied');
   assert.equal(Number(gift.total_amount), 72);
 });
+
+async function check(db, args) {
+  const keys = Object.keys(args);
+  const params = keys.map((k, i) => `${k} => $${i + 1}`).join(', ');
+  const r = await db.query(`select public.check_voucher_code(${params}) as result`, keys.map((k) => args[k]));
+  return r.rows[0].result;
+}
+
+async function snapshot(db) {
+  const r = await db.query(`select
+    (select count(*) from public.christmas_referral_redemptions)::int as redemptions,
+    (select count(*) from public.christmas_referral_rewards)::int as rewards,
+    (select count(*) from public.christmas_referral_audit)::int as audit,
+    (select count(*) from public.christmas_lookup_log)::int as lookups,
+    (select md5(coalesce(string_agg(status || total_amount::text, ',' order by id), '')) from public."Orders") as orders`);
+  return r.rows[0];
+}
+
+test('Apply check: valid Christmas code shows £15 off, including at the same address, and writes nothing', async () => {
+  const db = await database();
+  await pay(db, (await place(db, 'sophie@example.com', null, HOUSE)).order_id);
+  const sophie = await pay(db, (await place(db, 'sophie@example.com', null, HOUSE)).order_id);
+  const before = await snapshot(db);
+
+  const withEmail = await check(db, { p_code: sophie.code, p_total: 180, p_email: 'callum@example.com', p_promo_discount: 0 });
+  assert.equal(withEmail.valid, true);
+  assert.equal(withEmail.kind, 'christmas');
+  assert.equal(withEmail.type, 'christmas');
+  assert.equal(Number(withEmail.discount_amount), 15);
+  assert.equal(Number(withEmail.new_total), 165);
+  assert.equal(withEmail.email_checked, true);
+
+  const noEmail = await check(db, { p_code: ` ${sophie.code.toLowerCase()} `, p_total: 180 });
+  assert.equal(noEmail.valid, true);
+  assert.equal(Number(noEmail.new_total), 165);
+  assert.equal(noEmail.email_checked, false);
+
+  const twoArg = await check(db, { p_code: sophie.code, p_total: 50 });
+  assert.equal(Number(twoArg.new_total), 35);
+
+  assert.deepEqual(await snapshot(db), before);
+
+  // Same answer as placing the order.
+  const placed = await place(db, 'callum@example.com', sophie.code, { ...HOUSE, test_total: 180 });
+  assert.equal(placed.christmas_status, 'applied');
+  assert.equal(Number(placed.total_amount), Number(withEmail.new_total));
+});
+
+test('Apply check: unknown, used, returning email and own code are refused', async () => {
+  const db = await database();
+  const owner = await pay(db, (await place(db, 'owner@example.com')).order_id);
+
+  const unknown = await check(db, { p_code: 'XMAS-ZZZZZZZZ', p_total: 80, p_email: 'new@example.com' });
+  assert.equal(unknown.valid, false);
+  assert.equal(unknown.reason, 'invalid');
+
+  const own = await check(db, { p_code: owner.code, p_total: 80, p_email: 'OWNER@example.com' });
+  assert.equal(own.valid, false);
+  assert.equal(own.reason, 'self');
+
+  await pay(db, (await place(db, 'repeat@example.com')).order_id);
+  const repeat = await check(db, { p_code: owner.code, p_total: 80, p_email: 'repeat@example.com' });
+  assert.equal(repeat.valid, false);
+  assert.equal(repeat.reason, 'not_new');
+
+  const friend = await place(db, 'friend@example.com', owner.code);
+  assert.equal(friend.christmas_status, 'applied');
+  const held = await check(db, { p_code: owner.code, p_total: 80, p_email: 'other@example.com' });
+  assert.equal(held.valid, false);
+  assert.equal(held.reason, 'used');
+  await pay(db, friend.order_id);
+  const used = await check(db, { p_code: owner.code, p_total: 80, p_email: 'other2@example.com' });
+  assert.equal(used.valid, false);
+  assert.equal(used.reason, 'used');
+
+  // Owner has now earned a reward: own code in the box previews the thank-you.
+  const reward = await check(db, { p_code: owner.code, p_total: 80, p_email: 'owner@example.com' });
+  assert.equal(reward.valid, true);
+  assert.equal(reward.reason, 'reward');
+  assert.equal(Number(reward.discount_amount), 15);
+  assert.equal(Number(reward.new_total), 65);
+  const rewards = await db.query(`select status from public.christmas_referral_rewards`);
+  assert.equal(rewards.rows[0].status, 'available'); // preview did not reserve it
+});
+
+test('Apply check: multi-buy discount matches what placing the order does', async () => {
+  const db = await database();
+  const owner = await pay(db, (await place(db, 'owner@example.com')).order_id);
+
+  const big = await check(db, { p_code: owner.code, p_total: 200, p_email: 'a@example.com', p_promo_discount: 20 });
+  assert.equal(big.valid, false);
+  assert.equal(big.reason, 'catalogue_better');
+
+  const small = await check(db, { p_code: owner.code, p_total: 90, p_email: 'b@example.com', p_promo_discount: 10 });
+  assert.equal(small.valid, true);
+  assert.equal(Number(small.new_total), 85);
+  assert.equal(Number(small.catalogue_removed), 10);
+  const placed = await place(db, 'b@example.com', owner.code, { test_total: 90, test_promo: 10 });
+  assert.equal(placed.christmas_status, 'applied');
+  assert.equal(Number(placed.total_amount), Number(small.new_total));
+});
+
+test('Apply check: gift vouchers are unchanged with 2-argument and 4-argument calls', async () => {
+  const db = await database();
+  const two = await check(db, { p_code: 'GIFT-VGX3JC', p_total: 65 });
+  const four = await check(db, { p_code: 'GIFT-VGX3JC', p_total: 65, p_email: 'x@example.com', p_promo_discount: 5 });
+  assert.deepEqual(two, four);
+  assert.equal(two.valid, true);
+  assert.equal(Number(two.discount), 6.5);
+  assert.equal(Number(two.total_after), 58.5);
+  const bad = await check(db, { p_code: 'GIFT-XXXXXX', p_total: 65 });
+  assert.equal(bad.valid, false);
+
+  const old = await database({ fix: false });
+  const oldTwo = await check(old, { p_code: 'GIFT-VGX3JC', p_total: 65 });
+  assert.deepEqual(oldTwo, two);
+});

@@ -89,6 +89,10 @@ async function database() {
     'utf8',
   );
   await db.exec(migration);
+  // Gift vouchers are installed on the live shop before the later fixes.
+  for (const gift of ['20261216170000_gift_vouchers.sql', '20261217100000_gift_voucher_check_and_reuse.sql']) {
+    await db.exec(readFileSync(new URL('../supabase/migrations/' + gift, import.meta.url), 'utf8'));
+  }
   // Later fix: own code falls through to an earned reward, same address allowed.
   await db.exec(readFileSync(
     new URL('../supabase/migrations/20261218173000_christmas_self_code_reward.sql', import.meta.url),

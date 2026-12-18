@@ -16,6 +16,7 @@
 --    same signed-in account as the code owner, and a buyer whose own email has
 --    already paid for an order. The same payment card as the code owner still
 --    withholds the owner's thank-you, as before.
+-- 3) Apply button: Christmas codes can be checked live (see the end of this file).
 -- Nothing else changes: gift vouchers, totals and the place_order chain are
 -- untouched. No orders, codes or rewards are modified by running this file.
 
@@ -456,3 +457,201 @@ begin
   );
 end;
 $function$;
+
+-- 3) Live Apply check for Christmas codes (Tim, 18 Dec 2026).
+-- Read-only: never holds, reserves or uses a code, and writes nothing.
+-- Drops the old 2-argument check first so there is only one check_voucher_code.
+-- GIFT- vouchers are checked exactly as before.
+drop function if exists public.check_voucher_code(text, numeric);
+
+create or replace function public.check_voucher_code(
+  p_code text,
+  p_total numeric default null,
+  p_email text default null,
+  p_promo_discount numeric default 0
+) returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $function$
+declare
+  v_code text := pg_catalog.upper(pg_catalog.regexp_replace(coalesce(p_code, ''), '\s', '', 'g'));
+  v_voucher public.gift_voucher_codes%rowtype;
+  v_total numeric(12, 2);
+  v_taken numeric(12, 2);
+  v_now timestamp with time zone := pg_catalog.clock_timestamp();
+  v_promo numeric(12, 2) := pg_catalog.round(greatest(coalesce(p_promo_discount, 0), 0), 2);
+  v_email text;
+  v_uid uuid;
+  v_saved public.christmas_referral_codes%rowtype;
+  v_reward public.christmas_referral_rewards%rowtype;
+  v_self boolean := false;
+  v_week integer;
+  v_all integer;
+  v_gross numeric(12, 2);
+  v_new numeric(12, 2);
+  v_reason text := '';
+begin
+  if v_code = '' then
+    return pg_catalog.jsonb_build_object('kind', 'none', 'valid', false, 'reason', 'empty',
+      'message', 'Enter a code first.');
+  end if;
+
+  if v_code ~ '^XMAS' then
+    v_total := pg_catalog.round(greatest(coalesce(p_total, 0), 0), 2);
+    v_email := public.christmas_email_key(p_email);
+    begin
+      v_uid := auth.uid();
+    exception when others then
+      v_uid := null;
+    end;
+
+    if v_code !~ '^XMAS-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{8}$' then
+      v_reason := 'invalid';
+    elsif v_now > '2027-01-06 23:59:59+00' then
+      v_reason := 'closed';
+    else
+      select * into v_saved from public.christmas_referral_codes where code_key = v_code;
+      if v_saved.id is null or v_saved.expires_at < v_now then
+        v_reason := 'invalid';
+      else
+        v_self := (v_email <> '' and v_saved.owner_email_key = v_email)
+          or (v_uid is not null and v_saved.owner_user_id is not null and v_saved.owner_user_id = v_uid);
+        if v_self then
+          v_reason := 'self';
+        elsif v_email <> '' and exists (
+          select 1 from public."Orders" earlier
+          where pg_catalog.lower(coalesce(earlier.status, '')) in ('paid', 'packed', 'shipped')
+            and public.christmas_email_key(earlier.details #>> '{customer,email}') = v_email
+        ) then
+          v_reason := 'not_new';
+        elsif exists (
+          select 1 from public.christmas_referral_redemptions live
+          where live.code_id = v_saved.id and live.status in ('held', 'confirmed')
+        ) then
+          v_reason := 'used';
+        else
+          select count(*) into v_week from public.christmas_referral_rewards
+          where owner_email_key = v_saved.owner_email_key and status <> 'void'
+            and created_at > v_now - interval '7 days';
+          select count(*) into v_all from public.christmas_referral_rewards
+          where owner_email_key = v_saved.owner_email_key and status <> 'void';
+          if v_week >= 3 or v_all >= 5 then
+            v_reason := 'capped';
+          elsif v_promo >= 15 then
+            v_reason := 'catalogue_better';
+          else
+            v_gross := v_total + v_promo;
+            v_taken := least(15::numeric, greatest(v_gross, 0));
+            v_new := greatest(0, v_gross - v_taken);
+            if v_taken <= 0 or v_new >= v_total then
+              v_reason := 'invalid';
+            else
+              return pg_catalog.jsonb_build_object(
+                'kind', 'christmas', 'type', 'christmas', 'valid', true, 'reason', 'valid',
+                'code', v_saved.code,
+                'discount', v_taken, 'discount_amount', v_taken,
+                'catalogue_removed', v_promo,
+                'total_before', v_total, 'total_after', v_new, 'new_total', v_new,
+                'email_checked', v_email <> '',
+                'message', case when v_email <> ''
+                  then 'Christmas code ' || v_saved.code || ' applied: £15 off.'
+                  else 'Christmas code ' || v_saved.code || ' applied: £15 off. Enter your email and we will confirm it when you place the order.'
+                end
+              );
+            end if;
+          end if;
+        end if;
+      end if;
+    end if;
+
+    -- Own code: still not used, but an earned £15 thank-you can be spent,
+    -- exactly as apply_christmas_to_order does when the order is placed.
+    if v_reason = 'self' and v_email <> '' and v_now <= '2027-01-20 23:59:59+00' then
+      if v_promo >= 15 then
+        v_reason := 'catalogue_better';
+      else
+        select * into v_reward from public.christmas_referral_rewards
+        where owner_email_key = v_email and status = 'available' and expires_at >= v_now
+        order by created_at limit 1;
+        if v_reward.id is not null then
+          v_gross := v_total + v_promo;
+          v_taken := least(v_reward.amount, greatest(v_gross, 0));
+          v_new := greatest(0, v_gross - v_taken);
+          if v_taken > 0 and v_new < v_total then
+            return pg_catalog.jsonb_build_object(
+              'kind', 'christmas', 'type', 'christmas', 'valid', true, 'reason', 'reward',
+              'code', v_code,
+              'discount', v_taken, 'discount_amount', v_taken,
+              'catalogue_removed', v_promo,
+              'total_before', v_total, 'total_after', v_new, 'new_total', v_new,
+              'email_checked', true,
+              'message', 'Your £15 Christmas thank-you is applied to this order.'
+            );
+          end if;
+        end if;
+      end if;
+    end if;
+
+    return pg_catalog.jsonb_build_object(
+      'kind', 'christmas', 'type', 'christmas', 'valid', false, 'reason', v_reason,
+      'code', v_code, 'discount', 0, 'discount_amount', 0,
+      'email_checked', v_email <> '',
+      'message', case v_reason
+        when 'self' then 'This is your own Christmas code, so it cannot be used on your order. Leave the box blank to use a £15 thank-you you have earned.'
+        when 'not_new' then 'Christmas codes are for a friend''s first order, and this email has ordered before. The order stays at the normal price.'
+        when 'used' then 'This Christmas code has already been used. The order stays at the normal price.'
+        when 'capped' then 'This Christmas code cannot be used on this order. The order stays at the normal price.'
+        when 'catalogue_better' then 'Your basket saving is already £15 or more, so the Christmas code is not needed.'
+        when 'closed' then 'The Christmas offer has ended.'
+        else 'This Christmas code is not valid. Please check it and try again.'
+      end
+    );
+  end if;
+
+  if v_code !~ '^GIFT-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$' then
+    return pg_catalog.jsonb_build_object('kind', 'unknown', 'valid', false, 'reason', 'invalid',
+      'message', 'This code is not valid. Please check it and try again.');
+  end if;
+
+  select * into v_voucher from public.gift_voucher_codes where code_key = v_code;
+
+  if v_voucher.id is null or v_voucher.voided_at is not null then
+    return pg_catalog.jsonb_build_object('kind', 'gift', 'valid', false, 'reason', 'unknown',
+      'message', 'This code is not valid. Please check it and try again.');
+  end if;
+
+  if v_voucher.expires_at < pg_catalog.clock_timestamp() then
+    return pg_catalog.jsonb_build_object('kind', 'gift', 'valid', false, 'reason', 'expired',
+      'message', 'This gift voucher has expired.');
+  end if;
+
+  if exists (
+    select 1 from public.gift_voucher_redemptions r
+    where r.code_id = v_voucher.id and r.status = 'confirmed'
+  ) then
+    return pg_catalog.jsonb_build_object('kind', 'gift', 'valid', false, 'reason', 'used',
+      'message', 'This gift voucher has already been used.');
+  end if;
+
+  v_total := pg_catalog.round(greatest(coalesce(p_total, 0), 0), 2);
+  v_taken := pg_catalog.round(v_total * v_voucher.percent / 100, 2);
+
+  return pg_catalog.jsonb_build_object(
+    'kind', 'gift',
+    'valid', true,
+    'reason', 'valid',
+    'code', v_voucher.code,
+    'percent', v_voucher.percent,
+    'discount', v_taken,
+    'total_before', v_total,
+    'total_after', v_total - v_taken,
+    'expires_at', v_voucher.expires_at,
+    'message', 'Gift voucher applied: ' || pg_catalog.trim_scale(v_voucher.percent)::text || '% off. It is only used up once your order is paid.'
+  );
+end;
+$function$;
+
+revoke all on function public.check_voucher_code(text, numeric, text, numeric) from public;
+grant execute on function public.check_voucher_code(text, numeric, text, numeric) to anon, authenticated, service_role;

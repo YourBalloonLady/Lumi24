@@ -1068,6 +1068,10 @@ let christmasCheckout = null;
 let giftCheckout = null;
 // Preview from the Apply button. Display only: it never reserves or uses a code.
 let giftPreview = null;
+// Christmas preview from the Apply button. Display only: the order itself
+// checks and applies the code again when it is placed.
+let christmasPreview = null;
+let christmasRecheckTimer = null;
 
 function voucherPreviewTotal() {
   return Math.round((calculateBundle(cart).finalTotal + getDeliveryCost()) * 100) / 100;
@@ -1083,7 +1087,86 @@ function setVoucherStatus(text, tone) {
 
 function clearGiftPreview() {
   giftPreview = null;
+  christmasPreview = null;
 }
+
+function checkoutEmailValue() {
+  return String(document.getElementById('email')?.value || '').trim();
+}
+
+function currentPromoDiscount() {
+  return Math.round(Number(calculateBundle(cart).discount || 0) * 100) / 100;
+}
+
+// Calls the live Christmas check. Returns null when the database still has the
+// old check (before Tim runs the SQL), so the previous message is shown.
+async function checkChristmasCodeLive(code) {
+  try {
+    const { data, error } = await supabaseClient.rpc('check_voucher_code', {
+      p_code: code,
+      p_total: voucherPreviewTotal(),
+      p_email: checkoutEmailValue() || null,
+      p_promo_discount: currentPromoDiscount()
+    });
+    if (error || !data || typeof data !== 'object') return null;
+    if (data.kind !== 'christmas' || data.valid === null || data.valid === undefined) return null;
+    return data;
+  } catch (error) {
+    return null;
+  }
+}
+
+function showChristmasCheck(code, data) {
+  if (data && data.valid === true && Number(data.discount_amount ?? data.discount) > 0) {
+    const discount = Number(data.discount_amount ?? data.discount);
+    christmasPreview = {
+      code,
+      discount,
+      newTotal: Number(data.new_total ?? data.total_after),
+      catalogueRemoved: Number(data.catalogue_removed || 0),
+      totalBefore: voucherPreviewTotal(),
+      promo: currentPromoDiscount(),
+      email: checkoutEmailValue()
+    };
+    setVoucherStatus(data.message || `Christmas code ${code} applied: £15 off.`, 'ok');
+  } else if (data && data.valid === false) {
+    christmasPreview = null;
+    setVoucherStatus(data.message || 'This Christmas code cannot be used on this order.', 'bad');
+  } else {
+    christmasPreview = null;
+    setVoucherStatus(`Christmas code ${code} accepted. £15 will be taken off when you place the order, as long as the code is valid for this order.`, 'ok');
+  }
+}
+
+// Basket, delivery or email changed after Apply: check the same code again.
+async function recheckChristmasPreview() {
+  const previous = christmasPreview;
+  if (!previous || checkoutCompleted) return;
+  const data = await checkChristmasCodeLive(previous.code);
+  if (christmasPreview !== previous) return;
+  if (!data) {
+    christmasPreview = null;
+    setVoucherStatus(`Christmas code ${previous.code} accepted. £15 will be taken off when you place the order, as long as the code is valid for this order.`, 'ok');
+  } else {
+    showChristmasCheck(previous.code, data);
+  }
+  renderOrderSummary();
+}
+
+function scheduleChristmasRecheck() {
+  if (!christmasPreview) return;
+  clearTimeout(christmasRecheckTimer);
+  christmasRecheckTimer = setTimeout(recheckChristmasPreview, 500);
+}
+
+window.removeChristmasCode = function() {
+  clearGiftPreview();
+  const field = document.getElementById('christmasCode');
+  if (field) field.value = '';
+  try { localStorage.removeItem('referral_code'); } catch (error) {}
+  setVoucherStatus('', '');
+  renderOrderSummary();
+};
 
 window.removeGiftVoucher = function() {
   clearGiftPreview();
@@ -1114,25 +1197,26 @@ async function applyVoucherCode() {
   if (btn) { btn.disabled = true; btn.textContent = 'Checking...'; }
   setVoucherStatus('Checking your code...', '');
   const later = 'Your code will be checked and applied when you place the order.';
-  const xmasOk = xmas
-    ? `Christmas code ${xmas} accepted. £15 will be taken off when you place the order, as long as the code is valid for this order.`
-    : later;
   try {
+    if (xmas) {
+      const live = await checkChristmasCodeLive(xmas);
+      if (live) {
+        showChristmasCheck(xmas, live);
+      } else {
+        // Old check still live (SQL not run yet), or check unavailable.
+        setVoucherStatus(`Christmas code ${xmas} accepted. £15 will be taken off when you place the order, as long as the code is valid for this order.`, 'ok');
+      }
+    } else {
+    const later = 'Your code will be checked and applied when you place the order.';
     const { data, error } = await supabaseClient.rpc('check_voucher_code', {
-      p_code: xmas || raw,
+      p_code: raw,
       p_total: voucherPreviewTotal()
     });
     if (error || !data || typeof data !== 'object') {
       // The check is not available yet. The order itself still applies the code.
-      setVoucherStatus(xmas ? xmasOk : later, xmas ? 'ok' : '');
+      setVoucherStatus(later, '');
     } else if (data.kind === 'christmas') {
-      if (xmas && data.valid === false) {
-        setVoucherStatus(data.message || 'This Christmas code cannot be used on this order.', 'bad');
-      } else if (xmas && data.valid === true && data.message) {
-        setVoucherStatus(data.message, 'ok');
-      } else {
-        setVoucherStatus(xmas ? xmasOk : (data.message || later), xmas ? 'ok' : '');
-      }
+      setVoucherStatus(data.message || later, '');
     } else if (data.valid === true && data.kind === 'gift') {
       giftPreview = {
         code: String(data.code || raw).toUpperCase(),
@@ -1143,8 +1227,9 @@ async function applyVoucherCode() {
     } else {
       setVoucherStatus(data.message || 'This code is not valid. Please check it and try again.', 'bad');
     }
+    }
   } catch (error) {
-    setVoucherStatus(later, '');
+    setVoucherStatus(xmas ? `Christmas code ${xmas} accepted. £15 will be taken off when you place the order, as long as the code is valid for this order.` : 'Your code will be checked and applied when you place the order.', '');
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = 'Apply'; }
     renderOrderSummary();
@@ -1153,6 +1238,8 @@ async function applyVoucherCode() {
 
 document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('applyVoucherBtn')?.addEventListener('click', applyVoucherCode);
+  document.getElementById('email')?.addEventListener('input', scheduleChristmasRecheck);
+  document.getElementById('email')?.addEventListener('change', scheduleChristmasRecheck);
   const field = document.getElementById('christmasCode');
   field?.addEventListener('input', () => {
     if (giftPreview || !document.getElementById('voucher-apply-status')?.hidden) {
@@ -1774,6 +1861,14 @@ function renderOrderSummary(payableOverride = null) {
   }
   const showGiftPreview = !checkoutCompleted && giftPreview && giftPreview.discount > 0;
 
+  if (christmasPreview && !checkoutCompleted && (
+    Math.abs(christmasPreview.totalBefore - (bundle.finalTotal + getDeliveryCost())) > 0.004
+    || Math.abs(christmasPreview.promo - Number(bundle.discount || 0)) > 0.004
+  )) {
+    scheduleChristmasRecheck();
+  }
+  const showChristmasPreview = !checkoutCompleted && !showGiftPreview && christmasPreview && christmasPreview.discount > 0;
+
   const summaryEl = document.getElementById('order-summary');
   const totalEl = document.getElementById('final-total');
 
@@ -1798,7 +1893,7 @@ function renderOrderSummary(payableOverride = null) {
         <small>${bundle.prompt}.</small>
       </div>
     ` : ''}
-    ${bundle.discount > 0 && !christmasCheckout?.replacedCatalogue ? `
+    ${bundle.discount > 0 && !christmasCheckout?.replacedCatalogue && !(showChristmasPreview && christmasPreview.catalogueRemoved > 0) ? `
       <div class="py-2 border-bottom text-success">
         <div class="d-flex justify-content-between">
           <strong>${bundle.label}</strong>
@@ -1821,6 +1916,15 @@ function renderOrderSummary(payableOverride = null) {
           <strong>Gift voucher 10% off</strong>
           <strong>−£${Number(giftCheckout.discount).toFixed(2)}</strong>
         </div>
+      </div>
+    ` : ''}
+    ${showChristmasPreview ? `
+      <div class="py-2 border-bottom text-success">
+        <div class="d-flex justify-content-between">
+          <strong>Christmas code ${escapeHtml(christmasPreview.code)}: </strong>
+          <strong>−£${Number(christmasPreview.discount).toFixed(2)}</strong>
+        </div>
+        <button type="button" class="btn btn-link btn-sm p-0 text-muted" onclick="removeChristmasCode()">Remove</button>
       </div>
     ` : ''}
     ${christmasCheckout?.discount > 0 ? `
@@ -1846,7 +1950,9 @@ function renderOrderSummary(payableOverride = null) {
     ? payableOverride
     : showGiftPreview
       ? Math.round((bundle.finalTotal + currentDeliveryCost - giftPreview.discount) * 100) / 100
-      : bundle.finalTotal + currentDeliveryCost;
+      : showChristmasPreview && isFinite(christmasPreview.newTotal)
+        ? christmasPreview.newTotal
+        : bundle.finalTotal + currentDeliveryCost;
 
   total = shownTotal;
   totalEl.textContent = `£${shownTotal.toFixed(2)}`;
