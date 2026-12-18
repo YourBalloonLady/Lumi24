@@ -448,7 +448,7 @@
               <div class="col-12">
                 <label class="form-label small fw-semibold" for="christmasCode">Christmas or gift voucher code <span class="text-muted fw-normal">(optional)</span></label>
                 <div class="input-group">
-                  <input type="text" class="form-control" id="christmasCode" name="christmasCode" maxlength="13" autocomplete="off" placeholder="XMAS-________ or GIFT-______" spellcheck="false">
+                  <input type="text" class="form-control" id="christmasCode" name="christmasCode" maxlength="120" autocomplete="off" placeholder="XMAS-________ or GIFT-______" spellcheck="false">
                   <button type="button" class="btn btn-outline-success fw-semibold" id="applyVoucherBtn">Apply</button>
                 </div>
                 <div id="voucher-apply-status" class="small mt-1" role="status" aria-live="polite" hidden></div>
@@ -1103,19 +1103,36 @@ async function applyVoucherCode() {
     renderOrderSummary();
     return;
   }
+  const xmas = normaliseReferralCode(raw);
+  if (xmas) {
+    if (field) field.value = xmas;
+  } else if (looksLikeChristmasCode(raw)) {
+    setVoucherStatus(CHRISTMAS_FORMAT_ERROR, 'bad');
+    renderOrderSummary();
+    return;
+  }
   if (btn) { btn.disabled = true; btn.textContent = 'Checking...'; }
   setVoucherStatus('Checking your code...', '');
   const later = 'Your code will be checked and applied when you place the order.';
+  const xmasOk = xmas
+    ? `Christmas code ${xmas} accepted. £15 will be taken off when you place the order, as long as the code is valid for this order.`
+    : later;
   try {
     const { data, error } = await supabaseClient.rpc('check_voucher_code', {
-      p_code: raw,
+      p_code: xmas || raw,
       p_total: voucherPreviewTotal()
     });
     if (error || !data || typeof data !== 'object') {
       // The check is not available yet. The order itself still applies the code.
-      setVoucherStatus(later, '');
+      setVoucherStatus(xmas ? xmasOk : later, xmas ? 'ok' : '');
     } else if (data.kind === 'christmas') {
-      setVoucherStatus(data.message || later, '');
+      if (xmas && data.valid === false) {
+        setVoucherStatus(data.message || 'This Christmas code cannot be used on this order.', 'bad');
+      } else if (xmas && data.valid === true && data.message) {
+        setVoucherStatus(data.message, 'ok');
+      } else {
+        setVoucherStatus(xmas ? xmasOk : (data.message || later), xmas ? 'ok' : '');
+      }
     } else if (data.valid === true && data.kind === 'gift') {
       giftPreview = {
         code: String(data.code || raw).toUpperCase(),
@@ -1220,10 +1237,34 @@ function getVariantDisplay(item) {
 const CHRISTMAS_CODE_PATTERN = /^XMAS-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{8}$/;
 const GIFT_VOUCHER_PATTERN = /^GIFT-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/;
 
-function normaliseReferralCode(value) {
-  const code = String(value || '').trim().toUpperCase();
-  return CHRISTMAS_CODE_PATTERN.test(code) ? code : null;
+// Tidies a typed or pasted Christmas code: removes spaces and invisible
+// characters, turns unicode dashes into "-", accepts a missing hyphen
+// (XMASABCD2345) and pulls the code out of pasted text such as
+// "Your Christmas code: XMAS-ABCD2345" or a ?ref=XMAS-ABCD2345 link.
+function cleanReferralText(value) {
+  return String(value || '')
+    .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, '-')
+    .replace(/[\s\u00a0\u200b-\u200f\u2028-\u202f\u2060\ufeff]+/g, '')
+    .toUpperCase();
 }
+
+function normaliseReferralCode(value) {
+  const code = cleanReferralText(value);
+  if (CHRISTMAS_CODE_PATTERN.test(code)) return code;
+  const direct = code.match(/^XMAS[-_]?([ABCDEFGHJKMNPQRSTUVWXYZ23456789]{8})$/);
+  if (direct) return 'XMAS-' + direct[1];
+  const found = code.match(/XMAS[-_]?([ABCDEFGHJKMNPQRSTUVWXYZ23456789]{8})(?![ABCDEFGHJKMNPQRSTUVWXYZ23456789])/);
+  if (found && !/^GIFT/.test(code)) return 'XMAS-' + found[1];
+  return null;
+}
+
+// Something was entered that looks like a Christmas code but cannot be read as one.
+function looksLikeChristmasCode(value) {
+  const code = cleanReferralText(value);
+  return code !== '' && !normaliseGiftVoucherCode(value) && /(^|[^A-Z])XMAS/.test(code);
+}
+
+const CHRISTMAS_FORMAT_ERROR = 'This Christmas code does not look right. It should be XMAS- followed by 8 letters or numbers, for example XMAS-ABCD2345. Please check it and try again.';
 
 // Gift vouchers are typed at checkout only. They are never saved or shared like a Christmas code.
 function normaliseGiftVoucherCode(value) {
@@ -1881,7 +1922,15 @@ Payments are checked manually. If you pay late evening, overnight, or early morn
   });
 }
 
+function tidyChristmasField() {
+  const field = document.getElementById('christmasCode');
+  if (!field) return;
+  const clean = normaliseReferralCode(field.value);
+  if (clean && field.value !== clean) field.value = clean;
+}
+
 function getValidReferralCode() {
+  tidyChristmasField();
   const gift = normaliseGiftVoucherCode(document.getElementById('christmasCode')?.value);
   if (gift) return gift;
   const typed = normaliseReferralCode(document.getElementById('christmasCode')?.value);
@@ -2028,6 +2077,15 @@ document.getElementById('addressForm').onsubmit = async function(e) {
   if (!addressConfirmed || !termsAccepted) {
     checkoutStatus.textContent = 'Please confirm your address and accept the research-only declaration, Terms and Disclaimer.';
     checkoutStatus.className = 'small text-danger mt-2';
+    return;
+  }
+
+  const typedCodeText = document.getElementById('christmasCode')?.value;
+  if (looksLikeChristmasCode(typedCodeText) && !normaliseReferralCode(typedCodeText)) {
+    setVoucherStatus(CHRISTMAS_FORMAT_ERROR, 'bad');
+    checkoutStatus.textContent = CHRISTMAS_FORMAT_ERROR;
+    checkoutStatus.className = 'small text-danger mt-2';
+    document.getElementById('christmasCode')?.focus();
     return;
   }
 
