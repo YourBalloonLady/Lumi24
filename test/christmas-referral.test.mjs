@@ -89,6 +89,11 @@ async function database() {
     'utf8',
   );
   await db.exec(migration);
+  // Later fix: own code falls through to an earned reward, same address allowed.
+  await db.exec(readFileSync(
+    new URL('../supabase/migrations/20261218173000_christmas_self_code_reward.sql', import.meta.url),
+    'utf8',
+  ));
   await db.query(`select set_config('christmas.now', $1, false)`, [WHEN]);
   return db;
 }
@@ -322,11 +327,15 @@ test('self-referral, repeat customers, catalogue savings and the offer window ar
   assert.equal(dotted.christmas_status, 'self');
   assert.equal(Number(dotted.total_amount), 80);
 
+  // Same delivery address alone is allowed since 18 Dec 2026 (different email).
   const sameHouse = await place(db, 'someone@example.com', issued.code, {
     address1: '10 High-Street',
     postcode: 'sw1a1aa',
   });
-  assert.equal(sameHouse.christmas_status, 'self');
+  assert.equal(sameHouse.christmas_status, 'applied');
+  assert.equal(Number(sameHouse.total_amount), 65);
+  // Free the code again so the checks below can use it.
+  await db.query(`update public."Orders" set status = 'Cancelled' where id = $1`, [sameHouse.order_id]);
 
   const first = await place(db, 'repeat@example.com');
   await pay(db, first.order_id);

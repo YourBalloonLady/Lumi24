@@ -1,20 +1,23 @@
--- Christmas referral fix for the Lumi24 shop: let a code owner still spend
--- their earned £15 thank-you when their own code is sitting in the code box.
--- Tim runs this once in the Supabase SQL editor on project qketnqhfjfxbqiuqevnh.
--- Run the whole file together. It is safe to run again.
+-- Christmas referral fixes for the Lumi24 shop. ONE file for Tim to run once in
+-- the Supabase SQL editor on project qketnqhfjfxbqiuqevnh. Run the whole file
+-- together. It is safe to run again. This replaces the earlier
+-- "03 referral reward fix SQL.sql"; if that was already run, just run this one.
 --
--- What changes:
---   Before: if the buyer's own XMAS- code was in the checkout code box (for
---   example because they once opened their own share link), the code was
---   rejected as "self" and the check stopped there, so a £15 thank-you they
---   had earned from a friend's paid order was not applied.
---   After: a "self" code is still not used, but the order then carries on to
---   the earned-reward step, exactly as if the box had been left blank. If no
---   thank-you is available, the answer is the same as before.
---   The incoming code also has spaces removed before it is checked.
--- Nothing else changes: friend codes, rewards, gift vouchers, totals and the
--- place_order chain (including the gift voucher wrapper) are untouched.
--- No orders, codes or rewards are modified by running this file.
+-- 1) Own code in the box: if the buyer's own XMAS- code is in the checkout code
+--    box, it is still not used, but the order carries on to apply a £15
+--    thank-you they have earned, exactly as if the box had been left blank.
+--    The incoming code also has spaces removed before it is checked.
+-- 2) Same delivery address is allowed (Tim, 18 Dec 2026): a different person
+--    (different email) at the same address as the code owner, or at an address
+--    that already has paid orders, can use a friend's XMAS- code and gets £15
+--    off. When that order is paid, the code owner still gets their £15
+--    thank-you.
+--    Still blocked: the same email (including Gmail dots and +aliases) or the
+--    same signed-in account as the code owner, and a buyer whose own email has
+--    already paid for an order. The same payment card as the code owner still
+--    withholds the owner's thank-you, as before.
+-- Nothing else changes: gift vouchers, totals and the place_order chain are
+-- untouched. No orders, codes or rewards are modified by running this file.
 
 create or replace function public.apply_christmas_to_order(
   p_result jsonb,
@@ -115,21 +118,16 @@ begin
       if v_saved.id is null or v_saved.expires_at < v_now then
         v_reason := 'invalid';
       elsif v_saved.owner_email_key = v_buyer_email
-         or (v_buyer_address <> '' and v_saved.owner_address_key = v_buyer_address)
          or (v_buyer_user is not null and v_saved.owner_user_id is not null and v_saved.owner_user_id = v_buyer_user) then
+        -- Same delivery address alone is allowed (Tim, 18 Dec 2026).
         v_reason := 'self';
       elsif exists (
         select 1
         from public."Orders" earlier
         where earlier.id is distinct from v_order.id
           and pg_catalog.lower(coalesce(earlier.status, '')) in ('paid', 'packed', 'shipped')
-          and (
-            public.christmas_email_key(earlier.details #>> '{customer,email}') = v_buyer_email
-            or (
-              v_buyer_address <> ''
-              and public.christmas_address_key(earlier.details->'customer') = v_buyer_address
-            )
-          )
+          and public.christmas_email_key(earlier.details #>> '{customer,email}') = v_buyer_email
+          -- An earlier paid order at the same address no longer counts (Tim, 18 Dec 2026).
       ) then
         v_reason := 'not_new';
       elsif exists (
@@ -296,5 +294,165 @@ begin
   end if;
 
   return p_result;
+end;
+$function$;
+
+create or replace function public.finalise_christmas_referral(
+  p_order_id uuid,
+  p_stripe_reference text default '',
+  p_card_fingerprint text default '',
+  p_now timestamp with time zone default null
+) returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $function$
+declare
+  v_now timestamp with time zone := coalesce(
+    p_now,
+    nullif(pg_catalog.current_setting('christmas.now', true), '')::timestamp with time zone,
+    pg_catalog.clock_timestamp()
+  );
+  v_offer_end timestamp with time zone := '2027-01-06 23:59:59+00';
+  v_reward_end timestamp with time zone := '2027-01-20 23:59:59+00';
+  v_order public."Orders"%rowtype;
+  v_email text;
+  v_address text;
+  v_user uuid;
+  v_redemption public.christmas_referral_redemptions%rowtype;
+  v_code public.christmas_referral_codes%rowtype;
+  v_existing text;
+  v_new text;
+  v_attempt integer;
+  v_week integer;
+  v_all integer;
+  v_self boolean := false;
+  v_reward_status text := '';
+begin
+  select * into v_order from public."Orders" where id = p_order_id for update;
+  if v_order.id is null then
+    return pg_catalog.jsonb_build_object('status', 'not_found');
+  end if;
+  if pg_catalog.lower(coalesce(v_order.status, '')) is distinct from 'paid' then
+    return pg_catalog.jsonb_build_object('status', 'not_paid', 'code', '');
+  end if;
+
+  v_email := public.christmas_email_key(v_order.details #>> '{customer,email}');
+  v_address := public.christmas_address_key(v_order.details->'customer');
+  begin
+    v_user := nullif(v_order.user_id::text, '')::uuid;
+  exception when others then
+    v_user := null;
+  end;
+
+  select * into v_redemption
+  from public.christmas_referral_redemptions
+  where order_id = v_order.id
+    and status in ('held', 'confirmed')
+  for update;
+
+  if v_redemption.id is not null and v_redemption.status = 'held' and v_now <= v_reward_end then
+    select * into v_code from public.christmas_referral_codes where id = v_redemption.code_id for update;
+    -- Same delivery address alone no longer withholds the reward (Tim, 18 Dec 2026).
+    v_self := v_code.owner_email_key = v_email
+      or (pg_catalog.btrim(coalesce(p_card_fingerprint, '')) <> '' and v_code.owner_fingerprint = pg_catalog.btrim(p_card_fingerprint));
+
+    update public.christmas_referral_redemptions
+    set status = 'confirmed',
+        confirmed_at = v_now,
+        payment_intent = pg_catalog.left(coalesce(p_stripe_reference, ''), 120),
+        card_fingerprint = pg_catalog.left(coalesce(p_card_fingerprint, ''), 120),
+        flag = case when v_self then 'self_payment' else '' end
+    where id = v_redemption.id
+      and status = 'held';
+
+    if found and not v_self then
+      select count(*) into v_week
+      from public.christmas_referral_rewards
+      where owner_email_key = v_code.owner_email_key
+        and status <> 'void'
+        and created_at > v_now - interval '7 days';
+      select count(*) into v_all
+      from public.christmas_referral_rewards
+      where owner_email_key = v_code.owner_email_key
+        and status <> 'void';
+      if v_week < 3 and v_all < 5 then
+        insert into public.christmas_referral_rewards (
+          redemption_id, owner_email_key, amount, status, expires_at
+        ) values (
+          v_redemption.id, v_code.owner_email_key, 15, 'available', v_reward_end
+        )
+        on conflict (redemption_id) do nothing;
+        v_reward_status := 'available';
+      else
+        v_reward_status := 'capped';
+      end if;
+    elsif found then
+      v_reward_status := 'withheld_self';
+    end if;
+    perform public.christmas_audit(
+      'confirmed',
+      v_code.code,
+      v_order.id,
+      pg_catalog.jsonb_build_object('reward', v_reward_status, 'self', v_self)
+    );
+  end if;
+
+  update public.christmas_referral_rewards
+  set status = 'spent',
+      spent_order_id = v_order.id,
+      reserved_order_id = null
+  where reserved_order_id = v_order.id
+    and status = 'reserved';
+
+  if pg_catalog.btrim(coalesce(p_card_fingerprint, '')) <> '' then
+    update public.christmas_referral_codes
+    set owner_fingerprint = pg_catalog.btrim(p_card_fingerprint)
+    where owner_order_id = v_order.id
+      and owner_fingerprint = '';
+  end if;
+
+  select code into v_existing
+  from public.christmas_referral_codes
+  where owner_order_id = v_order.id;
+
+  if v_existing is null and v_email <> '' and v_now <= v_offer_end then
+    for v_attempt in 1..8 loop
+      v_new := 'XMAS-' || public.christmas_random_suffix();
+      begin
+        insert into public.christmas_referral_codes (
+          code, code_key, owner_email, owner_email_key, owner_user_id,
+          owner_order_id, owner_address_key, owner_fingerprint, expires_at
+        ) values (
+          v_new,
+          v_new,
+          pg_catalog.btrim(coalesce(v_order.details #>> '{customer,email}', '')),
+          v_email,
+          v_user,
+          v_order.id,
+          v_address,
+          pg_catalog.left(coalesce(p_card_fingerprint, ''), 120),
+          v_offer_end
+        );
+        v_existing := v_new;
+        exit;
+      exception when unique_violation then
+        v_existing := null;
+      end;
+    end loop;
+    if v_existing is not null then
+      perform public.christmas_audit('code_issued', v_existing, v_order.id, '{}'::jsonb);
+    end if;
+  end if;
+
+  return pg_catalog.jsonb_build_object(
+    'status', 'ready',
+    'code', coalesce(v_existing, ''),
+    'share_url', case
+      when coalesce(v_existing, '') = '' then ''
+      else 'https://www.lumi24.org/christmas?ref=' || v_existing
+    end,
+    'reward', v_reward_status
+  );
 end;
 $function$;
