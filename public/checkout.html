@@ -448,7 +448,7 @@
               <div class="col-12">
                 <label class="form-label small fw-semibold" for="christmasCode">Christmas or gift voucher code <span class="text-muted fw-normal">(optional)</span></label>
                 <div class="input-group">
-                  <input type="text" class="form-control" id="christmasCode" name="christmasCode" maxlength="120" autocomplete="off" placeholder="XMAS-________ or GIFT-______" spellcheck="false">
+                  <input type="text" class="form-control" id="christmasCode" name="christmasCode" maxlength="120" autocomplete="off" placeholder="XMAS-________, GIFT-______ or XMAS10" spellcheck="false">
                   <button type="button" class="btn btn-outline-success fw-semibold" id="applyVoucherBtn">Apply</button>
                 </div>
                 <div id="voucher-apply-status" class="small mt-1" role="status" aria-live="polite" hidden></div>
@@ -1066,12 +1066,17 @@ let total = 0;
 let discountApplied = 0;
 let christmasCheckout = null;
 let giftCheckout = null;
+let promoCheckout = null;
 // Preview from the Apply button. Display only: it never reserves or uses a code.
 let giftPreview = null;
 // Christmas preview from the Apply button. Display only: the order itself
 // checks and applies the code again when it is placed.
 let christmasPreview = null;
 let christmasRecheckTimer = null;
+// XMAS10 preview from the Apply button (10% off, once per delivery address).
+// Display only: the order itself checks and applies the code again when it is placed.
+let promoPreview = null;
+let promoRecheckTimer = null;
 
 function voucherPreviewTotal() {
   return Math.round((calculateBundle(cart).finalTotal + getDeliveryCost()) * 100) / 100;
@@ -1088,7 +1093,86 @@ function setVoucherStatus(text, tone) {
 function clearGiftPreview() {
   giftPreview = null;
   christmasPreview = null;
+  promoPreview = null;
 }
+
+function checkoutAddressValue() {
+  return {
+    address1: String(document.getElementById('address1')?.value || '').trim(),
+    postcode: String(document.getElementById('postcode')?.value || '').trim()
+  };
+}
+
+// XMAS10: the public 10% Christmas code (xmas10, "XMAS 10", "XMAS-10" all count).
+function normaliseXmas10Code(value) {
+  const code = cleanReferralText(value).replace(/[-_]/g, '');
+  return code === 'XMAS10' ? 'XMAS10' : null;
+}
+
+// Calls the XMAS10 check. Returns null when the database does not know XMAS10
+// yet (before the SQL is run) or the check is unavailable.
+async function checkXmas10Live(code) {
+  try {
+    const address = checkoutAddressValue();
+    const { data, error } = await supabaseClient.rpc('check_voucher_code', {
+      p_code: code,
+      p_total: voucherPreviewTotal(),
+      p_email: checkoutEmailValue() || null,
+      p_promo_discount: currentPromoDiscount(),
+      p_address1: address.address1 || null,
+      p_postcode: address.postcode || null
+    });
+    if (error || !data || typeof data !== 'object') return null;
+    if (data.kind !== 'promo') return null;
+    return data;
+  } catch (error) {
+    return null;
+  }
+}
+
+function showXmas10Check(code, data) {
+  if (data && data.valid === true && Number(data.discount_amount ?? data.discount) > 0) {
+    const address = checkoutAddressValue();
+    promoPreview = {
+      code: 'XMAS10',
+      discount: Number(data.discount_amount ?? data.discount),
+      totalBefore: voucherPreviewTotal(),
+      address1: address.address1,
+      postcode: address.postcode
+    };
+    setVoucherStatus(data.message || 'Code XMAS10 applied: 10% off. It is only used up for this address once your order is paid.', 'ok');
+  } else if (data && data.valid === false) {
+    promoPreview = null;
+    setVoucherStatus(data.message || 'XMAS10 cannot be used on this order.', 'bad');
+  } else {
+    promoPreview = null;
+    setVoucherStatus('Code XMAS10 accepted. 10% will be taken off when you place the order, as long as it has not already been used at your delivery address.', 'ok');
+  }
+}
+
+// Basket, delivery or address changed after Apply: check XMAS10 again.
+async function recheckXmas10Preview() {
+  const previous = promoPreview;
+  if (!previous || checkoutCompleted) return;
+  const data = await checkXmas10Live('XMAS10');
+  if (promoPreview !== previous) return;
+  showXmas10Check('XMAS10', data);
+  renderOrderSummary();
+}
+
+function scheduleXmas10Recheck() {
+  if (!promoPreview) return;
+  clearTimeout(promoRecheckTimer);
+  promoRecheckTimer = setTimeout(recheckXmas10Preview, 500);
+}
+
+window.removeXmas10Code = function() {
+  clearGiftPreview();
+  const field = document.getElementById('christmasCode');
+  if (field) field.value = '';
+  setVoucherStatus('', '');
+  renderOrderSummary();
+};
 
 function checkoutEmailValue() {
   return String(document.getElementById('email')?.value || '').trim();
@@ -1186,8 +1270,11 @@ async function applyVoucherCode() {
     renderOrderSummary();
     return;
   }
-  const xmas = normaliseReferralCode(raw);
-  if (xmas) {
+  const promo = normaliseXmas10Code(raw);
+  const xmas = promo ? null : normaliseReferralCode(raw);
+  if (promo) {
+    if (field) field.value = promo;
+  } else if (xmas) {
     if (field) field.value = xmas;
   } else if (looksLikeChristmasCode(raw)) {
     setVoucherStatus(CHRISTMAS_FORMAT_ERROR, 'bad');
@@ -1198,7 +1285,9 @@ async function applyVoucherCode() {
   setVoucherStatus('Checking your code...', '');
   const later = 'Your code will be checked and applied when you place the order.';
   try {
-    if (xmas) {
+    if (promo) {
+      showXmas10Check(promo, await checkXmas10Live(promo));
+    } else if (xmas) {
       const live = await checkChristmasCodeLive(xmas);
       if (live) {
         showChristmasCheck(xmas, live);
@@ -1229,7 +1318,10 @@ async function applyVoucherCode() {
     }
     }
   } catch (error) {
-    setVoucherStatus(xmas ? `Christmas code ${xmas} accepted. £15 will be taken off when you place the order, as long as the code is valid for this order.` : 'Your code will be checked and applied when you place the order.', '');
+    if (promo) promoPreview = null;
+    setVoucherStatus(promo
+      ? 'Code XMAS10 accepted. 10% will be taken off when you place the order, as long as it has not already been used at your delivery address.'
+      : xmas ? `Christmas code ${xmas} accepted. £15 will be taken off when you place the order, as long as the code is valid for this order.` : 'Your code will be checked and applied when you place the order.', '');
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = 'Apply'; }
     renderOrderSummary();
@@ -1240,6 +1332,10 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('applyVoucherBtn')?.addEventListener('click', applyVoucherCode);
   document.getElementById('email')?.addEventListener('input', scheduleChristmasRecheck);
   document.getElementById('email')?.addEventListener('change', scheduleChristmasRecheck);
+  for (const id of ['address1', 'postcode']) {
+    document.getElementById(id)?.addEventListener('input', scheduleXmas10Recheck);
+    document.getElementById(id)?.addEventListener('change', scheduleXmas10Recheck);
+  }
   const field = document.getElementById('christmasCode');
   field?.addEventListener('input', () => {
     if (giftPreview || !document.getElementById('voucher-apply-status')?.hidden) {
@@ -1348,7 +1444,7 @@ function normaliseReferralCode(value) {
 // Something was entered that looks like a Christmas code but cannot be read as one.
 function looksLikeChristmasCode(value) {
   const code = cleanReferralText(value);
-  return code !== '' && !normaliseGiftVoucherCode(value) && /(^|[^A-Z])XMAS/.test(code);
+  return code !== '' && !normaliseGiftVoucherCode(value) && !normaliseXmas10Code(value) && /(^|[^A-Z])XMAS/.test(code);
 }
 
 const CHRISTMAS_FORMAT_ERROR = 'This Christmas code does not look right. It should be XMAS- followed by 8 letters or numbers, for example XMAS-ABCD2345. Please check it and try again.';
@@ -1869,6 +1965,15 @@ function renderOrderSummary(payableOverride = null) {
   }
   const showChristmasPreview = !checkoutCompleted && !showGiftPreview && christmasPreview && christmasPreview.discount > 0;
 
+  if (promoPreview && !checkoutCompleted) {
+    const address = checkoutAddressValue();
+    if (Math.abs(promoPreview.totalBefore - (bundle.finalTotal + getDeliveryCost())) > 0.004
+      || promoPreview.address1 !== address.address1 || promoPreview.postcode !== address.postcode) {
+      scheduleXmas10Recheck();
+    }
+  }
+  const showPromoPreview = !checkoutCompleted && !showGiftPreview && !showChristmasPreview && promoPreview && promoPreview.discount > 0;
+
   const summaryEl = document.getElementById('order-summary');
   const totalEl = document.getElementById('final-total');
 
@@ -1918,6 +2023,23 @@ function renderOrderSummary(payableOverride = null) {
         </div>
       </div>
     ` : ''}
+    ${showPromoPreview ? `
+      <div class="py-2 border-bottom text-success">
+        <div class="d-flex justify-content-between">
+          <strong>Code XMAS10 (10% off): </strong>
+          <strong>−£${Number(promoPreview.discount).toFixed(2)}</strong>
+        </div>
+        <button type="button" class="btn btn-link btn-sm p-0 text-muted" onclick="removeXmas10Code()">Remove</button>
+      </div>
+    ` : ''}
+    ${promoCheckout?.discount > 0 ? `
+      <div class="py-2 border-bottom text-success">
+        <div class="d-flex justify-content-between">
+          <strong>Code XMAS10 (10% off)</strong>
+          <strong>−£${Number(promoCheckout.discount).toFixed(2)}</strong>
+        </div>
+      </div>
+    ` : ''}
     ${showChristmasPreview ? `
       <div class="py-2 border-bottom text-success">
         <div class="d-flex justify-content-between">
@@ -1952,7 +2074,9 @@ function renderOrderSummary(payableOverride = null) {
       ? Math.round((bundle.finalTotal + currentDeliveryCost - giftPreview.discount) * 100) / 100
       : showChristmasPreview && isFinite(christmasPreview.newTotal)
         ? christmasPreview.newTotal
-        : bundle.finalTotal + currentDeliveryCost;
+        : showPromoPreview
+          ? Math.round((bundle.finalTotal + currentDeliveryCost - promoPreview.discount) * 100) / 100
+          : bundle.finalTotal + currentDeliveryCost;
 
   total = shownTotal;
   totalEl.textContent = `£${shownTotal.toFixed(2)}`;
@@ -2039,6 +2163,8 @@ function getValidReferralCode() {
   tidyChristmasField();
   const gift = normaliseGiftVoucherCode(document.getElementById('christmasCode')?.value);
   if (gift) return gift;
+  const promo = normaliseXmas10Code(document.getElementById('christmasCode')?.value);
+  if (promo) return promo;
   const typed = normaliseReferralCode(document.getElementById('christmasCode')?.value);
   const code = typed || normaliseReferralCode(localStorage.getItem('referral_code'));
   if (code) localStorage.setItem('referral_code', code);
@@ -2074,7 +2200,8 @@ async function saveOrderToSupabase(details) {
 
   let { data, error } = await supabaseClient.rpc('place_order', orderParams);
 
-  const typedGift = normaliseGiftVoucherCode(document.getElementById('christmasCode')?.value);
+  const typedGift = normaliseGiftVoucherCode(document.getElementById('christmasCode')?.value)
+    || normaliseXmas10Code(document.getElementById('christmasCode')?.value);
 
   // A Christmas code must never stop an order. If the database does not
   // know the offer yet, or the code is rejected, place the same order again
@@ -2237,6 +2364,10 @@ document.getElementById('addressForm').onsubmit = async function(e) {
     details.ref = orderResult.reference;
     details.orderId = orderResult.order_id;
     total = Number(orderResult.total_amount || 0);
+    promoCheckout = {
+      discount: Number(orderResult.promo_discount || 0),
+      message: String(orderResult.promo_message || '')
+    };
     giftCheckout = {
       discount: Number(orderResult.gift_discount || 0),
       message: String(orderResult.gift_message || '')
@@ -2280,7 +2411,7 @@ await markTrackedCartCompleted(details.ref);
 
     const christmasNote = document.getElementById('christmas-payment-note');
     if (christmasNote) {
-      const notes = [christmasCheckout.message, giftCheckout?.message].filter(Boolean);
+      const notes = [christmasCheckout.message, giftCheckout?.message, promoCheckout?.message].filter(Boolean);
       christmasNote.hidden = notes.length === 0;
       christmasNote.textContent = notes.join(' ');
     }
