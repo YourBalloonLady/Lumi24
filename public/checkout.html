@@ -353,6 +353,35 @@
     color:#16a34a;
   }
 
+  .checkout-dispatch-notice{
+    margin:0 0 1.25rem;
+    padding:14px 16px;
+    border-radius:16px;
+    border:1px solid rgba(228,197,106,.55);
+    background:linear-gradient(135deg,#070b14 0%,#121a2b 55%,#1a160f 100%);
+    color:#f3e6c0;
+    box-shadow:inset 0 0 0 1px rgba(228,197,106,.18);
+  }
+
+  .checkout-dispatch-notice strong{
+    display:block;
+    margin:0 0 4px;
+    color:#e4c56a;
+    font-size:.78rem;
+    letter-spacing:.08em;
+    text-transform:uppercase;
+  }
+
+  .checkout-dispatch-notice span{
+    display:block;
+    font-weight:650;
+    line-height:1.4;
+  }
+
+  .checkout-dispatch-notice[hidden]{
+    display:none!important;
+  }
+
   .checkout-progress{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:24px 0 0}
   .checkout-step{position:relative;text-align:center;color:#cbd5e1;font-size:.82rem;font-weight:750}
   .checkout-step::before{content:"";display:block;width:12px;height:12px;margin:0 auto 7px;border-radius:50%;background:#64748b;box-shadow:0 0 0 4px rgba(255,255,255,.1)}
@@ -458,6 +487,11 @@
             </div>
 
             <hr class="my-4">
+
+            <div id="lumi-checkout-dispatch-notice" class="checkout-dispatch-notice" role="status">
+              <strong>Dispatch update</strong>
+              <span>Orders will now be sent from 4 January.</span>
+            </div>
 
             <h4 class="fw-semibold mb-3">Delivery option</h4>
 
@@ -2545,5 +2579,6 @@ function backToShop() {
 </script>
   <script src="/site-nav.js"></script>
   <script src="/nye.js"></script>
+  <script src="/dispatch-notice.js"></script>
 </body>
 </html>
